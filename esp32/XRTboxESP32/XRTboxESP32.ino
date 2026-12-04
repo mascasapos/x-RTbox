@@ -58,6 +58,34 @@
 #define XRTBOX_FW_VERSION "dev"
 #endif
 
+// Placa: la app la muestra y activa sus funciones propias (p. ej. la imagen en la pantalla)
+#if defined(XRTBOX_WS_C6_LCD147)
+#define XRTBOX_BOARD "waveshare_esp32c6_lcd147"
+#elif defined(ARDUINO_VARIANT)
+#define XRTBOX_BOARD ARDUINO_VARIANT
+#else
+#define XRTBOX_BOARD "esp32"
+#endif
+
+// Waveshare ESP32-C6-LCD-1.47: pantalla ST7789 de 172x320 por SPI
+#if defined(XRTBOX_WS_C6_LCD147)
+#define XRT_LCD 1
+#define LCD_MOSI 6
+#define LCD_SCLK 7
+#define LCD_CS 14
+#define LCD_DC 15
+#define LCD_RST 21
+#define LCD_BL 22
+#define LCD_W 172
+#define LCD_H 320
+#define LCD_XOFF 34   // la memoria del ST7789 es de 240 columnas: la pantalla de 172 va centrada
+#define LCD_YOFF 0
+#define TF_MISO 5
+#define TF_CS 4
+#else
+#define XRT_LCD 0
+#endif
+
 // Las funciones de PWM, temporizadores, etc. son las del core 3.x.
 #if !defined(ESP_ARDUINO_VERSION_MAJOR) || (ESP_ARDUINO_VERSION_MAJOR < 3)
 #error "X-RTbox necesita el core esp32 3.x. En Herramientas > Placa > Gestor de placas instala 'esp32' version 3.3.x."
@@ -209,13 +237,16 @@ static char devName[24];
 // ---------------------------------------------------------------------
 //  Utilidades
 // ---------------------------------------------------------------------
-static uint32_t crc32(const uint8_t* d, size_t n) {
-  uint32_t c = 0xFFFFFFFFu;
+static uint32_t crc32Update(uint32_t c, const uint8_t* d, size_t n) {   // empezar con 0xFFFFFFFF y negar al final
   for (size_t i = 0; i < n; i++) {
     c ^= d[i];
     for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
   }
-  return ~c;
+  return c;
+}
+
+static uint32_t crc32(const uint8_t* d, size_t n) {
+  return ~crc32Update(0xFFFFFFFFu, d, n);
 }
 
 static void setProgName(const char* n) {
@@ -250,7 +281,7 @@ static void sendState() {
   char n[48];
   getProgName(n, sizeof n);
   int st = progState.load();
-  sendCtl('T', "%s|%s|%u|%s", names[st < 0 || st > 4 ? 0 : st], n, (unsigned)ESP.getFreeHeap(), XRTBOX_FW_VERSION);
+  sendCtl('T', "%s|%s|%u|%s|%s", names[st < 0 || st > 4 ? 0 : st], n, (unsigned)ESP.getFreeHeap(), XRTBOX_FW_VERSION, XRTBOX_BOARD);
 }
 
 // ---------------------------------------------------------------------
@@ -526,6 +557,15 @@ class EspHal : public minic::Hal {
     if (pin >= 26 && pin <= 32) { snprintf(perr, sizeof perr, "el pin %d esta reservado para la memoria flash/PSRAM", pin); return perr; }
 #elif CONFIG_IDF_TARGET_ESP32C3
     if (pin >= 12 && pin <= 17) { snprintf(perr, sizeof perr, "el pin %d esta reservado para la memoria flash", pin); return perr; }
+#elif CONFIG_IDF_TARGET_ESP32C6
+    if (pin >= 24 && pin <= 30) { snprintf(perr, sizeof perr, "el pin %d esta reservado para la memoria flash", pin); return perr; }
+    if (pin == 12 || pin == 13) { snprintf(perr, sizeof perr, "el pin %d es del USB (D-/D+): si lo usas se corta la conexion", pin); return perr; }
+#endif
+#if XRT_LCD
+    if (pin == LCD_MOSI || pin == LCD_SCLK || pin == LCD_CS || pin == LCD_DC || pin == LCD_RST || pin == LCD_BL) {
+      snprintf(perr, sizeof perr, "el pin %d lo usa la pantalla de la placa", pin);
+      return perr;
+    }
 #endif
     (void)output;
     return nullptr;
@@ -637,6 +677,31 @@ class EspHal : public minic::Hal {
   }
 
   int pinConstant(const std::string& n) override {
+#if XRT_LCD
+    // en esta placa el SPI es el de la pantalla y la tarjeta TF; el I2C va en 19/18 (los 22 y 21 son de la pantalla)
+    if (n == "SDA") return 19;
+    if (n == "SCL") return 18;
+    if (n == "MOSI") return LCD_MOSI;
+    if (n == "MISO") return TF_MISO;
+    if (n == "SCK") return LCD_SCLK;
+    if (n == "SS" || n == "TF_CS") return TF_CS;
+    if (n == "LCD_BL") return LCD_BL;
+    if (n == "LCD_WIDTH") return LCD_W;
+    if (n == "LCD_HEIGHT") return LCD_H;
+#endif
+#if defined(ARDUINO_ADAFRUIT_FEATHER_ESP32C6)
+    static const int8_t fa[7] = {1, 4, 6, 5, 3, 2, 0};   // A0..A6 de la Feather
+    if (n.size() == 2 && n[0] == 'A' && n[1] >= '0' && n[1] <= '6') return fa[n[1] - '0'];
+#endif
+#ifdef PIN_NEOPIXEL
+    if (n == "PIN_NEOPIXEL" || n == "NEOPIXEL") return PIN_NEOPIXEL;
+#endif
+#ifdef RGB_BUILTIN
+    if (n == "RGB_BUILTIN") return RGB_BUILTIN;
+#endif
+#ifdef NEOPIXEL_I2C_POWER
+    if (n == "NEOPIXEL_I2C_POWER") return NEOPIXEL_I2C_POWER;
+#endif
     if (n == "SDA") return SDA;
     if (n == "SCL") return SCL;
     if (n == "MOSI") return MOSI;
@@ -1458,7 +1523,11 @@ class EspHal : public minic::Hal {
           case NF_WIRE_BEGIN: {
             int argc = n - 1;
             bool ok;
+#if XRT_LCD
+            if (argc == 0) ok = w->begin(19, 18);
+#else
             if (argc == 0) ok = w->begin();
+#endif
             else if (argc == 1) return nfail("el modo esclavo (Wire.begin(direccion)) no esta soportado: usa Wire.begin() o Wire.begin(SDA, SCL)");
             else {
               if (!pinOk((int)a[1], true) || !pinOk((int)a[2], true)) return 0;
@@ -1489,6 +1558,14 @@ class EspHal : public minic::Hal {
           p[k] = (int8_t)a[k];
           if (p[k] >= 0 && !pinOk(p[k], k != 1)) return 0;
         }
+#if XRT_LCD
+        if (n == 0) {   // bus compartido con la pantalla y la tarjeta TF
+          p[0] = LCD_SCLK;
+          p[1] = TF_MISO;
+          p[2] = LCD_MOSI;
+          p[3] = TF_CS;
+        }
+#endif
         SPI.begin(p[0], p[1], p[2], p[3]);
         spiUsed = true;
         return 0;
@@ -1927,6 +2004,10 @@ class EspHal : public minic::Hal {
     if (rgbUsed) ::digitalWrite(RGB_BUILTIN, LOW);
 #endif
     if (bootCpuMhz && getCpuFrequencyMhz() != bootCpuMhz) ::setCpuFrequencyMhz(bootCpuMhz);
+#ifdef NEOPIXEL_I2C_POWER
+    ::pinMode(NEOPIXEL_I2C_POWER, OUTPUT);   // alimentacion del NeoPixel y del STEMMA QT
+    ::digitalWrite(NEOPIXEL_I2C_POWER, HIGH);
+#endif
     outPins = pwmPins = tonePins = rgbPins = 0;
     rgbUsed = false;
     clearTables();
@@ -2107,6 +2188,185 @@ static void scopeTask(void*) {
 }
 
 // ---------------------------------------------------------------------
+//  Pantalla de la placa e imagen subida desde el movil
+//  G<bytes>|<crc32 hex>|<ancho>|<alto>, H<datos RGB565>..., J  ->  Y1|mensaje o Y0|error
+// ---------------------------------------------------------------------
+static std::atomic<bool> lcdRedraw(false);
+#if XRT_LCD
+static const char* IMG_PATH = "/xrtbox_imagen.rgb";
+static const char* IMG_TMP = "/xrtbox_imagen.tmp";
+static bool lcdInited = false;
+static File imgFile;
+static bool imgActive = false;
+static size_t imgExpected = 0, imgGot = 0;
+static uint32_t imgCrc = 0, imgCrcWant = 0;
+
+static void lcdCmd(uint8_t c, const uint8_t* d, size_t n) {
+  digitalWrite(LCD_CS, LOW);
+  digitalWrite(LCD_DC, LOW);
+  SPI.transfer(c);
+  if (n) {
+    digitalWrite(LCD_DC, HIGH);
+    SPI.writeBytes(d, n);
+  }
+  digitalWrite(LCD_CS, HIGH);
+}
+
+static void lcdBegin() {
+  SPI.begin(LCD_SCLK, -1, LCD_MOSI, -1);
+  SPI.beginTransaction(SPISettings(40000000, SPI_MSBFIRST, SPI_MODE0));
+  if (lcdInited) return;
+  pinMode(LCD_CS, OUTPUT);
+  pinMode(LCD_DC, OUTPUT);
+  pinMode(LCD_RST, OUTPUT);
+  pinMode(LCD_BL, OUTPUT);
+  digitalWrite(LCD_CS, HIGH);
+  digitalWrite(LCD_BL, LOW);
+  digitalWrite(LCD_RST, LOW);
+  delay(20);
+  digitalWrite(LCD_RST, HIGH);
+  delay(120);
+  static const uint8_t porch[] = {0x0C, 0x0C, 0x00, 0x33, 0x33};
+  static const uint8_t gp[] = {0xF0, 0x00, 0x04, 0x04, 0x04, 0x05, 0x29, 0x33, 0x3E, 0x38, 0x12, 0x12, 0x28, 0x30};
+  static const uint8_t gn[] = {0xF0, 0x07, 0x0A, 0x0D, 0x0B, 0x07, 0x28, 0x33, 0x3E, 0x36, 0x14, 0x14, 0x29, 0x32};
+  uint8_t v;
+  lcdCmd(0x11, nullptr, 0);   // salir del modo reposo
+  delay(120);
+  v = 0x00; lcdCmd(0x36, &v, 1);   // orientacion vertical, RGB
+  v = 0x05; lcdCmd(0x3A, &v, 1);   // 16 bits por pixel
+  lcdCmd(0xB2, porch, sizeof porch);
+  v = 0x35; lcdCmd(0xB7, &v, 1);
+  v = 0x35; lcdCmd(0xBB, &v, 1);
+  v = 0x2C; lcdCmd(0xC0, &v, 1);
+  v = 0x01; lcdCmd(0xC2, &v, 1);
+  v = 0x13; lcdCmd(0xC3, &v, 1);
+  v = 0x20; lcdCmd(0xC4, &v, 1);
+  v = 0x0F; lcdCmd(0xC6, &v, 1);
+  static const uint8_t pw[] = {0xA4, 0xA1};
+  lcdCmd(0xD0, pw, 2);
+  lcdCmd(0xE0, gp, sizeof gp);
+  lcdCmd(0xE1, gn, sizeof gn);
+  lcdCmd(0x21, nullptr, 0);   // colores invertidos (panel IPS)
+  lcdCmd(0x29, nullptr, 0);   // pantalla encendida
+  lcdInited = true;
+}
+
+static void lcdEnd() {
+  SPI.endTransaction();
+  SPI.end();
+}
+
+static void lcdWindow() {
+  uint8_t ca[4] = {0, LCD_XOFF, 0, (uint8_t)(LCD_XOFF + LCD_W - 1)};
+  uint8_t ra[4] = {0, LCD_YOFF, (uint8_t)((LCD_YOFF + LCD_H - 1) >> 8), (uint8_t)((LCD_YOFF + LCD_H - 1) & 0xFF)};
+  lcdCmd(0x2A, ca, 4);
+  lcdCmd(0x2B, ra, 4);
+  digitalWrite(LCD_CS, LOW);
+  digitalWrite(LCD_DC, LOW);
+  SPI.transfer(0x2C);   // escribir en memoria
+  digitalWrite(LCD_DC, HIGH);
+}
+
+static bool lcdDrawFile() {
+  File f = LittleFS.open(IMG_PATH, "r");
+  if (!f) return false;
+  if (f.size() != (size_t)LCD_W * LCD_H * 2) { f.close(); return false; }
+  static uint8_t buf[2048];
+  lcdWindow();
+  size_t n;
+  while ((n = f.read(buf, sizeof buf)) > 0) SPI.writeBytes(buf, n);
+  digitalWrite(LCD_CS, HIGH);
+  f.close();
+  return true;
+}
+
+// sin imagen: el simbolo de radiactividad en morado sobre negro
+static void lcdDrawLogo() {
+  static uint8_t row[LCD_W * 2];
+  const uint16_t NEON = 0xB13F, DARK = 0x2008;
+  const float cx = LCD_W / 2.0f, cy = LCD_H / 2.0f, R = 70.0f;
+  lcdWindow();
+  for (int y = 0; y < LCD_H; y++) {
+    for (int x = 0; x < LCD_W; x++) {
+      float dx = x - cx, dy = y - cy;
+      float r = sqrtf(dx * dx + dy * dy);
+      uint16_t c = 0x0000;
+      if (r < R * 1.18f) {
+        if (r >= R * 1.08f) c = NEON;                    // aro exterior
+        else if (r < R * 0.16f) c = NEON;                // centro
+        else if (r < R * 0.24f) c = 0x0000;
+        else if (r < R) {
+          float a = atan2f(dy, dx) * 57.2958f + 90.0f;   // grados, aspas arriba-izquierda-derecha
+          if (a < 0) a += 360.0f;
+          c = fmodf(a + 30.0f, 120.0f) >= 60.0f ? NEON : DARK;
+        }
+      }
+      row[2 * x] = (uint8_t)(c >> 8);
+      row[2 * x + 1] = (uint8_t)(c & 0xFF);
+    }
+    SPI.writeBytes(row, sizeof row);
+  }
+  digitalWrite(LCD_CS, HIGH);
+}
+
+static void lcdShow() {
+  lcdBegin();
+  if (!lcdDrawFile()) lcdDrawLogo();
+  digitalWrite(LCD_BL, HIGH);
+  lcdEnd();
+}
+
+static void imgFail(const char* why) {
+  if (imgFile) imgFile.close();
+  imgActive = false;
+  LittleFS.remove(IMG_TMP);
+  sendCtl('Y', "0|%s", why);
+}
+
+static void imgBegin(const char* p, size_t len) {
+  std::string h(p, len);
+  unsigned long bytes = 0, crc = 0;
+  int w = 0, hh = 0;
+  if (imgFile) imgFile.close();
+  imgActive = false;
+  if (sscanf(h.c_str(), "%lu|%lx|%d|%d", &bytes, &crc, &w, &hh) != 4) { imgFail("cabecera de imagen no valida"); return; }
+  if (w != LCD_W || hh != LCD_H || bytes != (unsigned long)w * hh * 2) {
+    char m[80];
+    snprintf(m, sizeof m, "la imagen debe ser de %dx%d", LCD_W, LCD_H);
+    imgFail(m);
+    return;
+  }
+  imgFile = LittleFS.open(IMG_TMP, "w");
+  if (!imgFile) { imgFail("no se pudo guardar la imagen en la memoria"); return; }
+  imgExpected = bytes;
+  imgGot = 0;
+  imgCrc = 0xFFFFFFFFu;
+  imgCrcWant = (uint32_t)crc;
+  imgActive = true;
+}
+
+static void imgData(const char* p, size_t len) {
+  if (!imgActive) return;
+  if (imgGot + len > imgExpected) { imgFail("llegaron mas datos de los esperados"); return; }
+  if (imgFile.write((const uint8_t*)p, len) != len) { imgFail("la memoria esta llena"); return; }
+  imgCrc = crc32Update(imgCrc, (const uint8_t*)p, len);
+  imgGot += len;
+}
+
+static void imgEnd() {
+  if (!imgActive) { sendCtl('Y', "0|fin de imagen sin inicio"); return; }
+  imgFile.close();
+  imgActive = false;
+  if (imgGot != imgExpected) { imgFail("la imagen llego incompleta"); return; }
+  if (~imgCrc != imgCrcWant) { imgFail("la imagen llego danada (CRC)"); return; }
+  LittleFS.remove(IMG_PATH);
+  if (!LittleFS.rename(IMG_TMP, IMG_PATH)) { imgFail("no se pudo guardar la imagen"); return; }
+  lcdRedraw.store(true);
+  sendCtl('Y', "1|Imagen guardada en la placa (%u bytes)", (unsigned)imgGot);
+}
+#endif
+
+// ---------------------------------------------------------------------
 //  Protocolo (igual por Bluetooth y por USB)
 // ---------------------------------------------------------------------
 static void handleIncoming(const uint8_t* d, size_t n, RxState& rx) {
@@ -2183,6 +2443,14 @@ static void handleIncoming(const uint8_t* d, size_t n, RxState& rx) {
     }
     case 'W': progInput.write(p, len); return;
     case 'O': scopeRequest(p, len, &rx == &usbRx ? 1 : 2); return;   // osciloscopio
+#if XRT_LCD
+    case 'G': imgBegin(p, len); return;   // imagen para la pantalla
+    case 'H': imgData(p, len); return;
+    case 'J': imgEnd(); return;
+#else
+    case 'G': sendCtl('Y', "0|esta placa no tiene pantalla"); return;
+    case 'H': case 'J': return;
+#endif
     default: return;
   }
 }
@@ -2381,6 +2649,12 @@ static void commTask(void*) {
       scopeSend();
       scopeReady.store(false);
     }
+#if XRT_LCD
+    if (lcdRedraw.load() && !hal.spiUsed) {   // la pantalla comparte el SPI con los programas
+      lcdRedraw.store(false);
+      lcdShow();
+    }
+#endif
     CtlMsg m;
     while (xQueueReceive(ctlQueue, &m, 0) == pdTRUE) {
       size_t n = strlen(m.text);
@@ -2596,8 +2870,11 @@ void setup() {
 
   Serial.println();
   Serial.println("[X-RTbox] ==== X-RTbox ESP32 ====");
-  Serial.printf("[X-RTbox] Firmware %s\n", XRTBOX_FW_VERSION);
+  Serial.printf("[X-RTbox] Firmware %s (%s)\n", XRTBOX_FW_VERSION, XRTBOX_BOARD);
   if (!LittleFS.begin(true)) Serial.println("[X-RTbox] Aviso: no se pudo montar LittleFS (no se guardaran programas)");
+#if XRT_LCD
+  lcdShow();   // la imagen guardada, o el logo
+#endif
 
   ctlQueue = xQueueCreate(12, sizeof(CtlMsg));
   setupBle();

@@ -27,6 +27,17 @@ import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.RadioGroup;
+import android.widget.RadioButton;
+import android.widget.ImageView;
+import android.view.Gravity;
+import android.media.ExifInterface;
+import android.graphics.RectF;
+import android.graphics.Paint;
+import android.graphics.Matrix;
+import android.graphics.Canvas;
+import android.graphics.BitmapFactory;
+import android.graphics.Bitmap;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.AdapterView;
@@ -66,6 +77,8 @@ public class MainActivity extends Activity implements EspLink.Listener {
     private static final int REQ_PERMS = 10;
     private static final int REQ_ENABLE_BT = 11;
     private static final int REQ_IMPORT = 12;
+    private static final int REQ_IMAGE = 13;
+    private static final String PREF_BOARD = "board_choice";
 
     private static final String TEMPLATE =
             "// Parpadeo del LED integrado\n" +
@@ -125,6 +138,13 @@ public class MainActivity extends Activity implements EspLink.Listener {
     private Button btnScan;
     private Button btnUsb;
     private Button btnFlash;
+    private View imageRow;
+    private ImageView imageThumb;
+    // imagen elegida para la pantalla de la placa
+    private Bitmap imageSource;
+    private int imageRotation = 0;      // 0, 90, 180, 270
+    private boolean imageFit = false;   // false = recortar para llenar, true = encajar entera
+    private int imageColors = 0;        // 0 normal, 1 rojo/azul cambiados, 2 invertidos
     private Button btnDisconnect;
     private Button btnReconnect;
     private TextView deviceEmpty;
@@ -299,6 +319,19 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 showScreen(SCREEN_LINK);
             }
         });
+        content.findViewById(R.id.btnImage).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pickImage();
+            }
+        });
+        refreshHomeImageButton();
+    }
+
+    private void refreshHomeImageButton() {
+        if (screen != SCREEN_HOME) return;
+        View b = content.findViewById(R.id.btnImage);
+        if (b != null) b.setVisibility(ble.hasScreen() ? View.VISIBLE : View.GONE);
     }
 
     // ---------------- crear ----------------
@@ -713,6 +746,14 @@ public class MainActivity extends Activity implements EspLink.Listener {
         btnScan = content.findViewById(R.id.btnScan);
         btnUsb = content.findViewById(R.id.btnUsb);
         btnFlash = content.findViewById(R.id.btnFlash);
+        imageRow = content.findViewById(R.id.imageRow);
+        imageThumb = content.findViewById(R.id.imageThumb);
+        content.findViewById(R.id.btnLinkImage).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pickImage();
+            }
+        });
         btnDisconnect = content.findViewById(R.id.btnDisconnect);
         btnReconnect = content.findViewById(R.id.btnReconnect);
         deviceEmpty = content.findViewById(R.id.deviceEmpty);
@@ -807,7 +848,10 @@ public class MainActivity extends Activity implements EspLink.Listener {
                         ? "\n⚠ Firmware del ESP32 antiguo: pulsa ⚡ INSTALAR FIRMWARE"
                         : "\nFirmware del ESP32 al día (" + ble.getRemoteFirmwareVersion() + ")";
             }
-            linkDetail.setText(remoteSummary() + (ble.getRemoteHeap() > 0 ? "  ·  " + (ble.getRemoteHeap() / 1024) + " KB libres" : "") + fwLine);
+            String board = EspLink.boardName(ble.getRemoteBoard());
+            String boardLine = board.isEmpty() ? "" : "\nPlaca: " + board + (ble.hasScreen() ? " (pantalla " + EspLink.SCREEN_W + "×" + EspLink.SCREEN_H + ")" : "");
+            if ("esp32c6".equals(ble.getRemoteBoard())) boardLine += "\n¿Es una Waveshare ESP32-C6-LCD-1.47 o una Adafruit Feather ESP32-C6? Instala su firmware con ⚡ y elige la placa.";
+            linkDetail.setText(remoteSummary() + (ble.getRemoteHeap() > 0 ? "  ·  " + (ble.getRemoteHeap() / 1024) + " KB libres" : "") + boardLine + fwLine);
         } else if (st == EspLink.LINK_CONNECTING) {
             linkState.setText(usbLink ? "◌ Conectando por USB-C..." : "◌ Conectando con " + ble.getDeviceName() + "...");
             linkState.setTextColor(0xFFFFFFFF);
@@ -821,6 +865,13 @@ public class MainActivity extends Activity implements EspLink.Listener {
         setUsable(btnScan, !flashing);
         setUsable(btnUsb, !flashing);
         setUsable(btnFlash, !flashing);
+        if (imageRow != null) {
+            imageRow.setVisibility(ble.hasScreen() ? View.VISIBLE : View.GONE);
+            if (ble.hasScreen()) {
+                java.io.File f = new java.io.File(getFilesDir(), "imagen_placa.png");
+                if (f.exists()) imageThumb.setImageBitmap(BitmapFactory.decodeFile(f.getPath()));
+            }
+        }
         btnDisconnect.setVisibility(st == EspLink.LINK_IDLE || flashing ? View.GONE : View.VISIBLE);
         String last = ble.getLastAddress();
         boolean showReconnect = last != null && st == EspLink.LINK_IDLE && !flashing;
@@ -1025,17 +1076,57 @@ public class MainActivity extends Activity implements EspLink.Listener {
         }
         StringBuilder chips = new StringBuilder();
         for (String a : fw) {
+            if (a.contains("-")) continue;   // firmwares de placas concretas: se eligen abajo
             if (chips.length() > 0) chips.append(", ");
             chips.append(chipLabel(a));
         }
+        // placas con firmware propio (se eligen aqui; despues la app las reconoce sola)
+        final List<String> boards = new ArrayList<>();
+        final List<String> labels = new ArrayList<>();
+        boards.add("");
+        labels.add("Según el chip (ESP32, S3, C3 o C6)");
+        if (fw.contains("esp32c6-ws147")) {
+            boards.add(EspLink.BOARD_WS147);
+            labels.add("Waveshare ESP32-C6-LCD-1.47 (con pantalla)");
+        }
+        if (fw.contains("esp32c6-feather")) {
+            boards.add(EspLink.BOARD_FEATHER_C6);
+            labels.add("Adafruit Feather ESP32-C6");
+        }
+        String current = ble.getRemoteBoard();
+        String saved = getPreferences(MODE_PRIVATE).getString(PREF_BOARD, "");
+        int sel = boards.indexOf(boards.contains(current) ? current : saved);
+        if (sel < 0) sel = 0;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(8), dp(22), 0);
+        TextView msg = new TextView(this);
+        msg.setText("Se grabará en el ESP32 conectado por USB (" + UsbSerial.describe(d) + ") el firmware X-RTbox, que permite usarlo por Bluetooth y por USB-C.\n\n"
+                + "Se borrará el programa que tenga ahora el ESP32. Tarda entre medio minuto y dos minutos: no desconectes el cable.\n\n"
+                + "Chips compatibles: " + chips + ".\n\nPlaca:");
+        msg.setTextColor(0xFFFFFFFF);
+        msg.setTextSize(14);
+        box.addView(msg);
+        final RadioGroup group = new RadioGroup(this);
+        for (int k = 0; k < labels.size(); k++) {
+            RadioButton rb = new RadioButton(this);
+            rb.setId(1000 + k);
+            rb.setText(labels.get(k));
+            rb.setTextColor(0xFFFFFFFF);
+            rb.setTextSize(14);
+            group.addView(rb);
+        }
+        group.check(1000 + sel);
+        box.addView(group);
         dialog().setTitle("Instalar firmware X-RTbox")
-                .setMessage("Se grabará en el ESP32 conectado por USB (" + UsbSerial.describe(d) + ") el firmware X-RTbox, que permite usarlo por Bluetooth y por USB-C.\n\n"
-                        + "Se borrará el programa que tenga ahora el ESP32. Tarda entre medio minuto y dos minutos: no desconectes el cable.\n\n"
-                        + "Chips compatibles: " + chips + ".")
+                .setView(box)
                 .setPositiveButton("INSTALAR", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dlg, int w) {
-                        ble.flashFirmware(d);
+                        int k = group.getCheckedRadioButtonId() - 1000;
+                        String board = k >= 0 && k < boards.size() ? boards.get(k) : "";
+                        getPreferences(MODE_PRIVATE).edit().putString(PREF_BOARD, board).apply();
+                        ble.flashFirmware(d, board);
                     }
                 })
                 .setNegativeButton("CANCELAR", null)
@@ -1087,6 +1178,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
     public void onLinkChanged() {
         updateHeader();
         refreshLink();
+        refreshHomeImageButton();
         if (screen == SCREEN_SCOPE && ble.getLinkState() != EspLink.LINK_READY) updateScopeStatus(null);
         if (screen == SCREEN_STORE && programAdapter != null) programAdapter.notifyDataSetChanged();
     }
@@ -1170,7 +1262,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
                     .setPositiveButton("INSTALAR AHORA", new DialogInterface.OnClickListener() {
                         @Override
                         public void onClick(DialogInterface d, int w) {
-                            ble.flashFirmware(dev);
+                            ble.flashFirmware(dev, EspLink.firmwareForBoard(ble.getRemoteBoard()).isEmpty() ? "" : ble.getRemoteBoard());
                         }
                     })
                     .setNegativeButton("MÁS TARDE", null);
@@ -1313,6 +1405,182 @@ public class MainActivity extends Activity implements EspLink.Listener {
             if (resultCode == RESULT_OK && a != null) withBluetooth(a);
         } else if (requestCode == REQ_IMPORT && resultCode == RESULT_OK && data != null && data.getData() != null) {
             handleImport(data.getData());
+        } else if (requestCode == REQ_IMAGE && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            loadPickedImage(data.getData());
+        }
+    }
+
+    // ---------------- Imagen para la pantalla de la placa ----------------
+    private void pickImage() {
+        if (!ble.hasScreen()) {
+            toast("Enlaza la Waveshare ESP32-C6-LCD-1.47 para mandarle una imagen");
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+        i.setType("image/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        try {
+            startActivityForResult(Intent.createChooser(i, "Elige una foto"), REQ_IMAGE);
+        } catch (RuntimeException e) {
+            toast("No hay ninguna galería para elegir fotos");
+        }
+    }
+
+    private void loadPickedImage(Uri uri) {
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                BitmapFactory.decodeStream(in, null, o);
+            }
+            int sample = 1;
+            while (o.outWidth / (sample * 2) >= EspLink.SCREEN_W * 2 && o.outHeight / (sample * 2) >= EspLink.SCREEN_H * 2) sample *= 2;
+            BitmapFactory.Options o2 = new BitmapFactory.Options();
+            o2.inSampleSize = sample;
+            Bitmap b;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                b = BitmapFactory.decodeStream(in, null, o2);
+            }
+            if (b == null) throw new IOException("formato no soportado");
+            int exifRot = 0;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                ExifInterface ex = new ExifInterface(in);
+                int or = ex.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+                if (or == ExifInterface.ORIENTATION_ROTATE_90) exifRot = 90;
+                else if (or == ExifInterface.ORIENTATION_ROTATE_180) exifRot = 180;
+                else if (or == ExifInterface.ORIENTATION_ROTATE_270) exifRot = 270;
+            } catch (IOException | RuntimeException e) {
+                // sin datos EXIF
+            }
+            if (exifRot != 0) {
+                Matrix m = new Matrix();
+                m.postRotate(exifRot);
+                b = Bitmap.createBitmap(b, 0, 0, b.getWidth(), b.getHeight(), m, true);
+            }
+            imageSource = b;
+            // una foto apaisada se gira para aprovechar la pantalla vertical
+            imageRotation = b.getWidth() > b.getHeight() ? 90 : 0;
+            imageFit = false;
+            imageColors = 0;
+            showImagePreview();
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            dialog().setTitle("No se pudo abrir la foto").setMessage(String.valueOf(e.getMessage())).setPositiveButton("OK", null).show();
+        }
+    }
+
+    /** La foto ajustada a la pantalla (172x320), con el giro, el encuadre y los colores elegidos. */
+    private Bitmap renderForScreen() {
+        Bitmap src = imageSource;
+        if (imageRotation != 0) {
+            Matrix m = new Matrix();
+            m.postRotate(imageRotation);
+            src = Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
+        }
+        int W = EspLink.SCREEN_W, H = EspLink.SCREEN_H;
+        Bitmap out = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        c.drawColor(0xFF000000);
+        float sx = (float) W / src.getWidth(), sy = (float) H / src.getHeight();
+        float sc = imageFit ? Math.min(sx, sy) : Math.max(sx, sy);
+        float w = src.getWidth() * sc, h = src.getHeight() * sc;
+        RectF dst = new RectF((W - w) / 2f, (H - h) / 2f, (W + w) / 2f, (H + h) / 2f);
+        Paint p = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        c.drawBitmap(src, null, dst, p);
+        if (imageColors != 0) {
+            int[] px = new int[W * H];
+            out.getPixels(px, 0, W, 0, 0, W, H);
+            for (int i = 0; i < px.length; i++) {
+                int v = px[i];
+                int r = (v >> 16) & 255, g = (v >> 8) & 255, b = v & 255;
+                px[i] = imageColors == 1 ? (0xFF000000 | (b << 16) | (g << 8) | r) : (0xFF000000 | ((255 - r) << 16) | ((255 - g) << 8) | (255 - b));
+            }
+            out.setPixels(px, 0, W, 0, 0, W, H);
+        }
+        return out;
+    }
+
+    private void showImagePreview() {
+        final Bitmap shown = renderForScreen();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(16), dp(10), dp(16), 0);
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(shown);
+        iv.setScaleType(ImageView.ScaleType.FIT_XY);
+        iv.setBackgroundColor(0xFF000000);
+        box.addView(iv, new LinearLayout.LayoutParams(dp(172), dp(320)));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        String[] names = {"↻ GIRAR", imageFit ? "▣ RECORTAR" : "▢ ENCAJAR", imageColors == 0 ? "◐ COLORES" : (imageColors == 1 ? "◐ R↔B" : "◐ INVERT.")};
+        final AlertDialog[] dlg = new AlertDialog[1];
+        for (int k = 0; k < 3; k++) {
+            final int which = k;
+            Button b = new Button(this, null, 0, R.style.SmallButton);
+            b.setText(names[k]);
+            b.setTextSize(11);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            lp.setMargins(dp(3), dp(10), dp(3), 0);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (which == 0) imageRotation = (imageRotation + 90) % 360;
+                    else if (which == 1) imageFit = !imageFit;
+                    else imageColors = (imageColors + 1) % 3;
+                    if (dlg[0] != null) dlg[0].dismiss();
+                    showImagePreview();
+                }
+            });
+            row.addView(b, lp);
+        }
+        box.addView(row);
+        TextView hint = new TextView(this);
+        hint.setText("Así se verá en la pantalla de " + EspLink.SCREEN_W + "×" + EspLink.SCREEN_H + ". Si en la placa salen los colores cambiados, prueba COLORES.");
+        hint.setTextColor(0xB0FFFFFF);
+        hint.setTextSize(11);
+        hint.setPadding(0, dp(8), 0, 0);
+        box.addView(hint);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        dlg[0] = dialog().setTitle("Imagen para la pantalla")
+                .setView(sv)
+                .setPositiveButton("ENVIAR A LA PLACA", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        sendScreenImage(shown);
+                    }
+                })
+                .setNegativeButton("CANCELAR", null)
+                .show();
+    }
+
+    private void sendScreenImage(Bitmap bm) {
+        int W = bm.getWidth(), H = bm.getHeight();
+        int[] px = new int[W * H];
+        bm.getPixels(px, 0, W, 0, 0, W, H);
+        byte[] out = new byte[W * H * 2];
+        for (int i = 0; i < px.length; i++) {   // RGB565, primero el byte alto
+            int v = px[i];
+            int c = ((v >> 8) & 0xF800) | ((v >> 5) & 0x07E0) | ((v >> 3) & 0x001F);
+            out[2 * i] = (byte) (c >> 8);
+            out[2 * i + 1] = (byte) c;
+        }
+        try (java.io.FileOutputStream fo = new java.io.FileOutputStream(new java.io.File(getFilesDir(), "imagen_placa.png"))) {
+            bm.compress(Bitmap.CompressFormat.PNG, 100, fo);
+        } catch (IOException e) {
+            // la miniatura no es imprescindible
+        }
+        if (!ble.sendImage(out, W, H)) toast("Espera a que termine lo que está haciendo el ESP32");
+    }
+
+    @Override
+    public void onImageResult(boolean ok, String message) {
+        if (ok) {
+            toast("✔ Imagen enviada: ya se ve en la pantalla de la placa");
+            refreshLink();
+        } else {
+            dialog().setTitle("No se pudo enviar la imagen").setMessage(message).setPositiveButton("OK", null).show();
         }
     }
 

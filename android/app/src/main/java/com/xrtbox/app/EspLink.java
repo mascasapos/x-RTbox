@@ -103,6 +103,35 @@ public class EspLink {
 
         /** Nueva captura del osciloscopio. */
         void onScopeData(ScopeFrame frame);
+
+        /** Fin del envio de una imagen a la pantalla de la placa. */
+        void onImageResult(boolean ok, String message);
+    }
+
+    // Placas que la app reconoce por el firmware X-RTbox que llevan
+    public static final String BOARD_WS147 = "waveshare_esp32c6_lcd147";
+    public static final String BOARD_FEATHER_C6 = "adafruit_feather_esp32c6";
+    public static final int SCREEN_W = 172, SCREEN_H = 320;   // pantalla de la Waveshare ESP32-C6-LCD-1.47
+
+    /** Nombre legible de una placa (lo que manda el firmware). */
+    public static String boardName(String id) {
+        if (id == null || id.isEmpty()) return "";
+        switch (id) {
+            case BOARD_WS147: return "Waveshare ESP32-C6-LCD-1.47";
+            case BOARD_FEATHER_C6: return "Adafruit Feather ESP32-C6";
+            case "esp32": return "ESP32";
+            case "esp32s3": return "ESP32-S3";
+            case "esp32c3": return "ESP32-C3";
+            case "esp32c6": return "ESP32-C6";
+            default: return id;
+        }
+    }
+
+    /** Firmware de la app para una placa elegida al instalar ("" = segun el chip). */
+    public static String firmwareForBoard(String id) {
+        if (BOARD_WS147.equals(id)) return "esp32c6-ws147";
+        if (BOARD_FEATHER_C6.equals(id)) return "esp32c6-feather";
+        return "";
     }
 
     /** Captura del osciloscopio: muestras 0..255 (0..3,3 V) de cada pin activo. */
@@ -170,6 +199,31 @@ public class EspLink {
     private String remoteState = "NONE";
     private String remoteProgram = "";
     private String remoteFw = null;       // version del firmware del ESP32 (null = aun no se sabe)
+    private String remoteBoard = "";      // placa que dice el firmware (p. ej. waveshare_esp32c6_lcd147)
+    // imagen para la pantalla de la placa
+    private boolean imageSending = false;
+    private int imageFrames = 0;
+    private int imagePercent = 0;
+    private final Runnable imageProgress = new Runnable() {
+        @Override
+        public void run() {
+            if (!imageSending) return;
+            int left = queue.size();
+            int p = imageFrames > 0 ? (int) ((imageFrames - Math.min(left, imageFrames)) * 100L / imageFrames) : 0;
+            if (p != imagePercent) {
+                imagePercent = p;
+                computeBusy();
+                notifyLink();
+            }
+            main.postDelayed(this, 200);
+        }
+    };
+    private final Runnable imageTimeout = new Runnable() {
+        @Override
+        public void run() {
+            finishImage(false, "La placa no confirmó la imagen. Vuelve a intentarlo.");
+        }
+    };
     // osciloscopio
     private static final int SCOPE_POINTS = 250;
     private boolean scopeOn = false;
@@ -383,6 +437,7 @@ public class EspLink {
         String b = null;
         if (flashing) b = "INSTALANDO FIRMWARE " + flashPercent + "%";
         else if (sending) b = "CARGANDO PROGRAMA";
+        else if (imageSending) b = "ENVIANDO IMAGEN " + imagePercent + "%";
         else if (link == LINK_CONNECTING) b = transport == TRANSPORT_USB ? "CONECTANDO POR USB" : (silentConnect ? "RECONECTANDO" : "CONECTANDO");
         else if (commandPending) b = commandText;
         else if (scanning) b = "BUSCANDO ESP32";
@@ -542,6 +597,7 @@ public class EspLink {
         remoteState = "NONE";
         remoteProgram = "";
         remoteFw = null;
+        remoteBoard = "";
         fwWarned = false;
         main.removeCallbacks(connectTimeout);
         main.postDelayed(connectTimeout, 15000);
@@ -613,6 +669,7 @@ public class EspLink {
         remoteState = "NONE";
         remoteProgram = "";
         remoteFw = null;
+        remoteBoard = "";
         fwWarned = false;
     }
 
@@ -1120,6 +1177,7 @@ public class EspLink {
         remoteState = "NONE";
         remoteProgram = "";
         remoteFw = null;
+        remoteBoard = "";
         fwWarned = false;
         appendLine("» Conectando por USB-C (" + deviceName + ")...", KIND_SYS);
         computeBusy();
@@ -1230,6 +1288,7 @@ public class EspLink {
             remoteState = "NONE";
             remoteProgram = "";
             remoteFw = null;
+            remoteBoard = "";
             fwWarned = false;
         }
     }
@@ -1265,6 +1324,63 @@ public class EspLink {
     /** El ESP32 enlazado por USB (o null). */
     public UsbDevice getConnectedUsbDevice() {
         return transport == TRANSPORT_USB ? usbDevice : null;
+    }
+
+    // ------------------------------------------------------------------
+    //  Placa e imagen para su pantalla
+    // ------------------------------------------------------------------
+    public String getRemoteBoard() {
+        return remoteBoard;
+    }
+
+    /** true si la placa enlazada tiene pantalla (y el firmware X-RTbox la controla). */
+    public boolean hasScreen() {
+        return link == LINK_READY && BOARD_WS147.equals(remoteBoard);
+    }
+
+    public boolean isImageSending() {
+        return imageSending;
+    }
+
+    /** Envia una imagen RGB565 (2 bytes por pixel, primero el byte alto) a la pantalla de la placa. */
+    public boolean sendImage(byte[] rgb565, int w, int h) {
+        if (link != LINK_READY || sending || imageSending || flashing) return false;
+        CRC32 crc = new CRC32();
+        crc.update(rgb565);
+        queue.add(("G" + rgb565.length + "|" + Long.toHexString(crc.getValue()) + "|" + w + "|" + h).getBytes(StandardCharsets.UTF_8));
+        int chunk = transport == TRANSPORT_USB ? USB_CHUNK : Math.max(19, Math.min(mtu - 4, 500));
+        int frames = 1;
+        for (int off = 0; off < rgb565.length; off += chunk) {
+            int n = Math.min(chunk, rgb565.length - off);
+            byte[] f = new byte[n + 1];
+            f[0] = 'H';
+            System.arraycopy(rgb565, off, f, 1, n);
+            queue.add(f);
+            frames++;
+        }
+        queue.add(new byte[]{'J'});
+        imageFrames = frames + 1;
+        imageSending = true;
+        imagePercent = 0;
+        appendLine("» Enviando la imagen a la pantalla (" + (rgb565.length / 1024) + " KB)...", KIND_SYS);
+        main.removeCallbacks(imageTimeout);
+        main.postDelayed(imageTimeout, 30000 + rgb565.length / 4);
+        main.postDelayed(imageProgress, 200);
+        computeBusy();
+        notifyLink();
+        pump();
+        return true;
+    }
+
+    private void finishImage(boolean ok, String msg) {
+        if (!imageSending) return;
+        imageSending = false;
+        main.removeCallbacks(imageTimeout);
+        main.removeCallbacks(imageProgress);
+        appendLine((ok ? "✔ " : "✖ ") + msg, ok ? KIND_OK : KIND_ERR);
+        computeBusy();
+        notifyLink();
+        for (Listener l : new ArrayList<>(listeners)) l.onImageResult(ok, msg);
     }
 
     // ------------------------------------------------------------------
@@ -1397,6 +1513,11 @@ public class EspLink {
     }
 
     public void flashFirmware(final UsbDevice d) {
+        flashFirmware(d, "");
+    }
+
+    /** Instala el firmware; board = "" (segun el chip) o una placa concreta (BOARD_WS147, BOARD_FEATHER_C6). */
+    public void flashFirmware(final UsbDevice d, final String board) {
         if (flashing) return;
         stopScan();
         if (transport == TRANSPORT_USB) disconnect();
@@ -1429,14 +1550,21 @@ public class EspLink {
                             });
                         }
                     });
+                    final String special = firmwareForBoard(board);
                     String chip = f.run(new EspFlasher.ImageSource() {
                         @Override
                         public byte[] load(String asset) throws IOException {
-                            return loadFirmware(asset);
+                            if (special.isEmpty()) return loadFirmware(asset);
+                            if (!"esp32c6".equals(asset)) {
+                                throw new EspFlasher.FlashException("La placa conectada lleva un " + boardName(asset)
+                                        + ", no es una " + boardName(board) + ". Vuelve a instalar eligiendo \"Según el chip\".");
+                            }
+                            return loadFirmware(special);
                         }
                     });
                     ok = true;
-                    msg = "Firmware X-RTbox instalado en tu " + chip + ". Ya puedes enlazarlo por Bluetooth o por USB-C.";
+                    String who = special.isEmpty() ? chip : boardName(board);
+                    msg = "Firmware X-RTbox instalado en tu " + who + ". Ya puedes enlazarlo por Bluetooth o por USB-C.";
                 } catch (IOException e) {
                     msg = e.getMessage() != null ? e.getMessage() : "Error al instalar el firmware";
                 } finally {
@@ -1487,6 +1615,11 @@ public class EspLink {
             case 'O':
                 scopeHeader(new String(payload, StandardCharsets.UTF_8));
                 break;
+            case 'Y': {   // respuesta al envio de una imagen
+                String y = new String(payload, StandardCharsets.UTF_8);
+                finishImage(y.startsWith("1"), y.length() > 2 ? y.substring(2) : y);
+                break;
+            }
             case 'Q':
                 scopeChunk(new String(payload, StandardCharsets.UTF_8));
                 break;
@@ -1501,6 +1634,7 @@ public class EspLink {
                     remoteHeap = 0;
                 }
                 remoteFw = p.length > 3 ? p[3].trim() : "";
+                remoteBoard = p.length > 4 ? p[4].trim() : "";
                 if (commandPending) {
                     commandPending = false;
                     main.removeCallbacks(commandTimeout);

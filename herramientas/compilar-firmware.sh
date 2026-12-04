@@ -24,12 +24,14 @@ echo "#define XRTBOX_FW_VERSION \"$FWV\"" > "$SRC/xrtbox_version.h"
 printf '%s' "$FWV" > "$ASSETS/version.txt"
 echo "Version del firmware: $FWV"
 
-build() {  # $1 nombre, $2 fqbn, $3 direccion del bootloader
-  local name="$1" fqbn="$2" boot="$3" dir="build/$1"
+build() {  # $1 nombre, $2 fqbn, $3 direccion del bootloader, $4 chip (para esptool), $5 opciones extra del compilador
+  local name="$1" fqbn="$2" boot="$3" chip="${4:-$1}" extra="${5:-}" dir="build/$1"
   echo "::group::Firmware $name"
   mkdir -p "$dir"
   local log="$dir/compilacion.log"
-  if arduino-cli compile --fqbn "$fqbn" --output-dir "$dir" --additional-urls "$URL" --warnings default esp32/XRTboxESP32 > "$log" 2>&1; then
+  local props=()
+  if [ -n "$extra" ]; then props=(--build-property "compiler.cpp.extra_flags=$extra"); fi
+  if arduino-cli compile --fqbn "$fqbn" --build-path "$dir/obj" --output-dir "$dir" --additional-urls "$URL" --warnings default "${props[@]}" esp32/XRTboxESP32 > "$log" 2>&1; then
     tail -n 15 "$log"
     local merged
     merged=$(ls "$dir"/*.merged.bin 2>/dev/null | head -1)
@@ -38,7 +40,7 @@ build() {  # $1 nombre, $2 fqbn, $3 direccion del bootloader
       local app0
       app0=$(ls "$HOME"/.arduino15/packages/esp32/hardware/esp32/*/tools/partitions/boot_app0.bin 2>/dev/null | head -1)
       merged="$dir/manual.merged.bin"
-      python3 -m esptool --chip "$name" merge_bin -o "$merged" \
+      python3 -m esptool --chip "$chip" merge_bin -o "$merged" \
         "$boot" "$dir"/XRTboxESP32.ino.bootloader.bin 0x8000 "$dir"/XRTboxESP32.ino.partitions.bin \
         0xe000 "$app0" 0x10000 "$dir"/XRTboxESP32.ino.bin || merged=""
     fi
@@ -66,6 +68,9 @@ build esp32   "esp32:esp32:esp32:PartitionScheme=huge_app"                 0x100
 build esp32s3 "esp32:esp32:esp32s3:PartitionScheme=huge_app,CDCOnBoot=cdc" 0x0
 build esp32c3 "esp32:esp32:esp32c3:PartitionScheme=huge_app,CDCOnBoot=cdc" 0x0
 build esp32c6 "esp32:esp32:esp32c6:PartitionScheme=huge_app,CDCOnBoot=cdc" 0x0
+# placas con firmware propio
+build esp32c6-ws147   "esp32:esp32:esp32c6:PartitionScheme=huge_app,CDCOnBoot=cdc" 0x0 esp32c6 "-DXRTBOX_WS_C6_LCD147=1"
+build esp32c6-feather "esp32:esp32:adafruit_feather_esp32c6:PartitionScheme=huge_app,CDCOnBoot=cdc" 0x0 esp32c6
 
 ls -la "$ASSETS"
 if [ ! -f "$ASSETS/esp32.bin" ]; then

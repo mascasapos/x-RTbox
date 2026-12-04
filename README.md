@@ -76,6 +76,13 @@ Chips compatibles: ESP32, ESP32‑S3, ESP32‑C3 y ESP32‑C6. El **ESP32‑S2 n
    - **■ DETENER** para el programa y deja los pines en reposo. **▶ REINICIAR** lo vuelve a ejecutar desde `setup()`.
    - Si hay un error, la app te dice la línea y te lleva al editor con *IR A LA LÍNEA*.
 
+**Placas con firmware propio:** al instalar el firmware (ENLAZAR → USB‑C → ⚡) puedes elegir la placa. Además de los ESP32, S3, C3 y C6 normales:
+
+- **Waveshare ESP32‑C6‑LCD‑1.47** (pantalla a color de 1,47", 172×320, ST7789, y LED RGB). Al arrancar, su pantalla muestra el logo de X‑RTbox. Cuando la app la reconoce, aparece el botón **🖼 IMAGEN EN LA PANTALLA** (en el inicio y en ENLAZAR): eliges una foto de la galería, la giras, recortas o encajas, ves cómo quedará y la mandas. Se guarda en la placa y se ve en la pantalla, también al volver a encenderla. Los pines de la pantalla (6, 7, 14, 15, 21 y 22) y los del USB (12 y 13) están protegidos; `SPI.begin()` usa el bus de la pantalla y la tarjeta TF (SCK 7, MOSI 6, MISO 5, SS 4), y `Wire.begin()` usa SDA 19 y SCL 18. `RGB_BUILTIN` es su LED RGB.
+- **Adafruit Feather ESP32‑C6**: `LED_BUILTIN` es su LED rojo (15), `RGB_BUILTIN` su NeoPixel, y `A0`…`A6`, `SDA`, `SCL`, `SCK`, `MOSI`, `MISO`, `TX` y `RX` son los de la placa.
+
+Una vez instalado su firmware, la app reconoce la placa sola cada vez que se enlaza (sale su nombre en ENLAZAR).
+
 **Osciloscopio:** en el ALMACÉN, junto al logo, está el botón del osciloscopio. Muestra una pantalla por cada pin de salida que esté usando el programa (fondo negro, señal en verde y rejilla de 10 × 8 divisiones), con la frecuencia, el ciclo de trabajo y la tensión medidos. Con la **cruceta**, ◀ ▶ cambian el tiempo por división (de 20 µs a 1 s) y ▲ ▼ la tensión por división (de 0,1 a 5 V). Toca una gráfica para disparar con ese pin (flanco de subida). El propio ESP32 mide sus pines: las señales digitales (PWM, `digitalWrite`, secuencias…) se leen del registro de entrada y las del DAC/generadores salen con su valor real. Cada punto es la media de todas las lecturas de su intervalo, así que un PWM muy rápido se ve como su valor medio (una SPWM se ve como la senoidal) y, al acercar la escala, como onda cuadrada. Por cable va más fluido que por Bluetooth.
 
 El **logo de radiactividad gira** mientras la app trabaja (buscando, conectando, cargando, instalando firmware…) y se queda quieto al terminar.

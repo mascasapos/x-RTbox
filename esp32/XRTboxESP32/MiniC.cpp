@@ -2672,8 +2672,9 @@ Node* Parser::parseIdentifier(const Token& t) {
     }
   }
   if (s == "LED_BUILTIN" || s == "RGB_BUILTIN") {
+    int pc = s == "RGB_BUILTIN" ? P.hal.pinConstant(s) : -1;   // en algunas placas el LED RGB no es LED_BUILTIN
     Node* n = mk(N_NUM, line);
-    if (n) n->ival = P.hal.ledBuiltin();
+    if (n) n->ival = pc >= 0 ? pc : P.hal.ledBuiltin();
     return n;
   }
   struct FConst { const char* n; double v; };

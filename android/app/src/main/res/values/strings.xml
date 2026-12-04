@@ -38,4 +38,5 @@
     <string name="scope_resume">SEGUIR</string>
     <string name="scope_open">Osciloscopio</string>
     <string name="scope_hint">◀ ▶ tiempo por división · ▲ ▼ tensión por división · toca una gráfica para disparar con ese pin</string>
+    <string name="menu_image">🖼 IMAGEN EN LA PANTALLA</string>
 </resources>
