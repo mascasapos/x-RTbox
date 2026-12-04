@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- osciloscopio en la pantalla de la placa: la placa (morada) con su pantalla y una senal -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="40dp"
+    android:height="26dp"
+    android:viewportWidth="40"
+    android:viewportHeight="26">
+    <!-- placa -->
+    <path
+        android:fillColor="#FF1A0A2E"
+        android:strokeColor="#FFB026FF"
+        android:strokeWidth="1.5"
+        android:pathData="M2,3 L35,3 L35,23 L2,23 Z" />
+    <!-- conector USB -->
+    <path
+        android:fillColor="#FFB026FF"
+        android:pathData="M35,10 L39,10 L39,16 L35,16 Z" />
+    <!-- pantalla -->
+    <path
+        android:fillColor="#FF000000"
+        android:strokeColor="#FF1F7A1F"
+        android:strokeWidth="1"
+        android:pathData="M6,6 L31,6 L31,20 L6,20 Z" />
+    <!-- senal -->
+    <path
+        android:strokeColor="#FF39FF14"
+        android:strokeWidth="1.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M8,16 L12,16 L12,9 L17,9 L17,16 L21,16 Q24,8 26,13 T30,10" />
+</vector>

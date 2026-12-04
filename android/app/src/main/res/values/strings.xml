@@ -39,4 +39,9 @@
     <string name="scope_open">Osciloscopio</string>
     <string name="scope_hint">◀ ▶ tiempo por división · ▲ ▼ tensión por división · toca una gráfica para disparar con ese pin</string>
     <string name="menu_image">🖼 IMAGEN EN LA PANTALLA</string>
+    <string name="store_image">🖼 FOTO EN LA PLACA</string>
+    <string name="store_video">🎬 VÍDEO EN LA PLACA</string>
+    <string name="scope_lcd_open">Osciloscopio en la pantalla de la placa</string>
+    <string name="title_scope_lcd">OSC. EN LA PLACA</string>
+    <string name="scope_lcd_hint">◀ ▶ tiempo por división · ▲ ▼ tensión por división · elige arriba qué pin se ve en la placa</string>
 </resources>

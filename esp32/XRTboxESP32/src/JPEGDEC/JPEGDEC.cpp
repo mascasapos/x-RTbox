@@ -36,7 +36,7 @@ void JPEG_getCropArea(JPEGIMAGE *pJPEG, int *x, int *y, int *w, int *h);
 void JPEG_setFramebuffer(JPEGIMAGE *pJPEG, void *pFramebuffer);
 
 // Include the C code which does the actual work
-#include "jpeg.inl"
+#include "jpeg_inl.h"   // X-RTbox: renombrado (arduino-cli no copia los .inl)
 
 void JPEGDEC::setFramebuffer(void *pFramebuffer)
 {

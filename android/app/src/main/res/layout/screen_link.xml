@@ -99,33 +99,6 @@
         android:text="@string/disconnect"
         android:visibility="gone" />
 
-    <LinearLayout
-        android:id="@+id/imageRow"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:visibility="gone">
-
-        <ImageView
-            android:id="@+id/imageThumb"
-            android:layout_width="43dp"
-            android:layout_height="80dp"
-            android:layout_marginRight="10dp"
-            android:background="#FF000000"
-            android:contentDescription="@string/menu_image"
-            android:scaleType="fitXY" />
-
-        <Button
-            android:id="@+id/btnLinkImage"
-            style="@style/SmallButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="@string/menu_image" />
-    </LinearLayout>
-
     <Button
         android:id="@+id/btnFlash"
         style="@style/SmallButton"

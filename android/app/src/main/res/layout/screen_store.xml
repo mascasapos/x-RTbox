@@ -37,6 +37,49 @@
             android:text="@string/import_file" />
     </LinearLayout>
 
+    <!-- pantalla de la placa (solo con la Waveshare ESP32-C6-LCD-1.47 enlazada) -->
+    <LinearLayout
+        android:id="@+id/screenRow"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_panel"
+        android:orientation="vertical"
+        android:padding="8dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnStoreImage"
+                style="@style/SmallButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/store_image" />
+
+            <Button
+                android:id="@+id/btnStoreVideo"
+                style="@style/SmallButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="8dp"
+                android:layout_weight="1"
+                android:text="@string/store_video" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/screenStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="#FF9DFF8A"
+            android:textSize="12sp" />
+    </LinearLayout>
+
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

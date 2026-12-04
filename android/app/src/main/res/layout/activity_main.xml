@@ -24,16 +24,34 @@
                 android:layout_height="190dp"
                 android:layout_gravity="center_horizontal" />
 
-            <ImageButton
-                android:id="@+id/btnScope"
-                android:layout_width="62dp"
-                android:layout_height="50dp"
+            <!-- osciloscopio en el movil y, con la placa de pantalla, en la propia placa -->
+            <LinearLayout
+                android:id="@+id/scopeButtons"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
                 android:layout_gravity="end|center_vertical"
-                android:layout_marginRight="22dp"
-                android:background="@drawable/btn_outline"
-                android:contentDescription="@string/scope_open"
-                android:src="@drawable/ic_scope"
-                android:visibility="gone" />
+                android:layout_marginRight="18dp"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <ImageButton
+                    android:id="@+id/btnScope"
+                    android:layout_width="64dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/btn_outline"
+                    android:contentDescription="@string/scope_open"
+                    android:src="@drawable/ic_scope" />
+
+                <ImageButton
+                    android:id="@+id/btnScopeLcd"
+                    android:layout_width="64dp"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/btn_outline"
+                    android:contentDescription="@string/scope_lcd_open"
+                    android:src="@drawable/ic_scope_lcd"
+                    android:visibility="gone" />
+            </LinearLayout>
         </FrameLayout>
 
         <TextView

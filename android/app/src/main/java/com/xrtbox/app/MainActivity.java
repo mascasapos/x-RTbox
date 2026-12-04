@@ -32,6 +32,8 @@ import android.widget.RadioButton;
 import android.widget.ImageView;
 import android.view.Gravity;
 import android.media.ExifInterface;
+import android.media.MediaMetadataRetriever;
+import android.widget.HorizontalScrollView;
 import android.graphics.RectF;
 import android.graphics.Paint;
 import android.graphics.Matrix;
@@ -68,6 +70,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
     private static final int SCREEN_STORE = 2;
     private static final int SCREEN_LINK = 3;
     private static final int SCREEN_SCOPE = 4;
+    private static final int SCREEN_SCOPE_LCD = 5;   // osciloscopio dibujado en la pantalla de la placa
 
     // osciloscopio: escalas (1-2-5)
     private static final int[] TIME_DIVS_US = {20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000,
@@ -78,6 +81,10 @@ public class MainActivity extends Activity implements EspLink.Listener {
     private static final int REQ_ENABLE_BT = 11;
     private static final int REQ_IMPORT = 12;
     private static final int REQ_IMAGE = 13;
+    private static final int REQ_VIDEO = 14;
+    // video para la pantalla: 10 s como mucho; fluido = 86x160 a 30 fps ampliado x2, nitido = 172x320 a 15 fps
+    private static final long VIDEO_MAX_MS = 10000;
+    private static final int VIDEO_MAX_FRAME = 40000;
     private static final String PREF_BOARD = "board_choice";
 
     private static final String TEMPLATE =
@@ -103,7 +110,17 @@ public class MainActivity extends Activity implements EspLink.Listener {
 
     // cabecera
     private RadiationView logo;
-    private View btnScope;
+    private View btnScope, btnScopeLcd, scopeButtons;
+    // osciloscopio en la pantalla de la placa
+    private int lcdTimeIdx = 5;        // 1 ms/div
+    private int lcdVoltIdx = 3;        // 1 V/div
+    private int lcdChan = -1;          // -1 = todos los pines
+    private int lcdTrig = -1;
+    private boolean lcdPaused = false;
+    private LinearLayout lcdChips;
+    private TextView lcdMeasure;
+    private int[] lcdPins = new int[0];
+    private EspLink.LcdScopeInfo lcdLast;
     private int scopeTimeIdx = 5;      // 1 ms/div
     private int scopeVoltIdx = 3;      // 1 V/div
     private int scopeTrigPin = -1;
@@ -131,6 +148,17 @@ public class MainActivity extends Activity implements EspLink.Listener {
     private ScrollView consoleScroll;
     private EditText consoleInput;
     private final List<ProgramStore.Program> programs = new ArrayList<>();
+    private View screenRow;
+    private TextView screenStatusText;
+    // video elegido para la pantalla de la placa
+    private Uri videoUri;
+    private long videoDurMs, videoStartMs;
+    private Bitmap videoPreview;
+    private boolean videoFluid = true;
+    private int videoRotation = 0;
+    private boolean videoFit = false;
+    private int videoColors = 0;
+    private volatile boolean videoCancel;
 
     // enlazar
     private TextView linkState;
@@ -138,8 +166,6 @@ public class MainActivity extends Activity implements EspLink.Listener {
     private Button btnScan;
     private Button btnUsb;
     private Button btnFlash;
-    private View imageRow;
-    private ImageView imageThumb;
     // imagen elegida para la pantalla de la placa
     private Bitmap imageSource;
     private int imageRotation = 0;      // 0, 90, 180, 270
@@ -166,10 +192,22 @@ public class MainActivity extends Activity implements EspLink.Listener {
         statusText = findViewById(R.id.statusText);
         content = findViewById(R.id.content);
         btnScope = findViewById(R.id.btnScope);
+        btnScopeLcd = findViewById(R.id.btnScopeLcd);
+        scopeButtons = findViewById(R.id.scopeButtons);
         btnScope.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showScreen(SCREEN_SCOPE);
+            }
+        });
+        btnScopeLcd.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!ble.hasScreen()) {
+                    toast("Enlaza la Waveshare ESP32-C6-LCD-1.47 para ver el osciloscopio en su pantalla");
+                    return;
+                }
+                showScreen(SCREEN_SCOPE_LCD);
             }
         });
         ble = EspLink.get(this);
@@ -222,6 +260,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
         super.onResume();
         if (screen == SCREEN_STORE) refreshPrograms();
         if (screen == SCREEN_SCOPE && !scopePaused) startScope();
+        if (screen == SCREEN_SCOPE_LCD) sendLcdScope();
     }
 
     @Override
@@ -233,7 +272,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
     @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
-        if (screen == SCREEN_SCOPE) {
+        if (screen == SCREEN_SCOPE || screen == SCREEN_SCOPE_LCD) {
             showScreen(SCREEN_STORE);
         } else if (screen != SCREEN_HOME) {
             if (screen == SCREEN_LINK) ble.stopScan();
@@ -252,8 +291,9 @@ public class MainActivity extends Activity implements EspLink.Listener {
 
     private void showScreen(int s) {
         if (screen == SCREEN_SCOPE && s != SCREEN_SCOPE) ble.stopScope();
+        if (screen == SCREEN_SCOPE_LCD && s != SCREEN_SCOPE_LCD) ble.stopLcdScope();
         screen = s;
-        btnScope.setVisibility(s == SCREEN_STORE ? View.VISIBLE : View.GONE);
+        refreshScopeButtons();
         content.removeAllViews();
         LayoutInflater inf = getLayoutInflater();
         boolean home = s == SCREEN_HOME;
@@ -282,6 +322,10 @@ public class MainActivity extends Activity implements EspLink.Listener {
             case SCREEN_SCOPE:
                 inf.inflate(R.layout.screen_scope, content, true);
                 setupScope();
+                break;
+            case SCREEN_SCOPE_LCD:
+                inf.inflate(R.layout.screen_scope_lcd, content, true);
+                setupScopeLcd();
                 break;
             default:
                 inf.inflate(R.layout.screen_home, content, true);
@@ -319,19 +363,12 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 showScreen(SCREEN_LINK);
             }
         });
-        content.findViewById(R.id.btnImage).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pickImage();
-            }
-        });
-        refreshHomeImageButton();
     }
 
-    private void refreshHomeImageButton() {
-        if (screen != SCREEN_HOME) return;
-        View b = content.findViewById(R.id.btnImage);
-        if (b != null) b.setVisibility(ble.hasScreen() ? View.VISIBLE : View.GONE);
+    /** Botones de osciloscopio junto al logo: en ALMACEN; el de la placa, solo si tiene pantalla. */
+    private void refreshScopeButtons() {
+        scopeButtons.setVisibility(screen == SCREEN_STORE ? View.VISIBLE : View.GONE);
+        btnScopeLcd.setVisibility(screen == SCREEN_STORE && ble.hasScreen() ? View.VISIBLE : View.GONE);
     }
 
     // ---------------- crear ----------------
@@ -552,8 +589,61 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 return false;
             }
         });
+        screenRow = content.findViewById(R.id.screenRow);
+        screenStatusText = content.findViewById(R.id.screenStatus);
+        content.findViewById(R.id.btnStoreImage).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                imageOptions();
+            }
+        });
+        content.findViewById(R.id.btnStoreVideo).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                videoOptions();
+            }
+        });
         refreshPrograms();
         renderConsole();
+        refreshScreenRow();
+        ble.requestScreenStatus();
+    }
+
+    /** Fila FOTO / VIDEO de la pantalla de la placa (solo con la Waveshare ESP32-C6-LCD-1.47). */
+    private void refreshScreenRow() {
+        if (screen != SCREEN_STORE || screenRow == null) return;
+        boolean has = ble.hasScreen();
+        screenRow.setVisibility(has ? View.VISIBLE : View.GONE);
+        if (!has) return;
+        EspLink.ScreenStatus st = ble.getScreenStatus();
+        String t;
+        if (ble.isVideoSending()) {
+            t = "Enviando el vídeo a la placa: " + ble.getVideoPercent() + "%";
+        } else if (st == null) {
+            t = ble.isFirmwareOutdated() ? "⚠ Actualiza el firmware de la placa (⚡ en ENLAZAR) para el vídeo y el osciloscopio en su pantalla"
+                    : "Pantalla de la placa: consultando...";
+        } else {
+            switch (st.showing) {
+                case "video":
+                    t = "En la placa: vídeo " + (st.videoScale == 2 ? "fluido" : "nítido") + " de " + st.videoFrames + " fotogramas a "
+                            + st.videoFps + " fps" + (st.realFps10 > 0 ? String.format(Locale.US, " (%.1f reales)", st.realFps10 / 10.0) : "");
+                    break;
+                case "imagen":
+                    t = "En la placa: tu foto" + (st.videoFrames > 0 ? " · hay un vídeo guardado" : "");
+                    break;
+                case "osciloscopio":
+                    t = "En la placa: el osciloscopio";
+                    break;
+                case "ocupada":
+                    t = "Tu programa está usando el SPI: la pantalla se queda como está hasta que lo pares";
+                    break;
+                default:
+                    t = "En la placa: el logo" + (st.videoFrames > 0 ? " · hay un vídeo guardado" : "");
+                    break;
+            }
+            t += String.format(Locale.US, "\nEspacio para vídeo: %.1f MB", st.freeForVideo / 1048576.0);
+        }
+        screenStatusText.setText(t);
     }
 
     private void sendConsoleInput() {
@@ -746,14 +836,6 @@ public class MainActivity extends Activity implements EspLink.Listener {
         btnScan = content.findViewById(R.id.btnScan);
         btnUsb = content.findViewById(R.id.btnUsb);
         btnFlash = content.findViewById(R.id.btnFlash);
-        imageRow = content.findViewById(R.id.imageRow);
-        imageThumb = content.findViewById(R.id.imageThumb);
-        content.findViewById(R.id.btnLinkImage).setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pickImage();
-            }
-        });
         btnDisconnect = content.findViewById(R.id.btnDisconnect);
         btnReconnect = content.findViewById(R.id.btnReconnect);
         deviceEmpty = content.findViewById(R.id.deviceEmpty);
@@ -849,7 +931,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
                         : "\nFirmware del ESP32 al día (" + ble.getRemoteFirmwareVersion() + ")";
             }
             String board = EspLink.boardName(ble.getRemoteBoard());
-            String boardLine = board.isEmpty() ? "" : "\nPlaca: " + board + (ble.hasScreen() ? " (pantalla " + EspLink.SCREEN_W + "×" + EspLink.SCREEN_H + ")" : "");
+            String boardLine = board.isEmpty() ? "" : "\nPlaca: " + board + (ble.hasScreen() ? " (pantalla " + EspLink.SCREEN_W + "×" + EspLink.SCREEN_H + ": foto, vídeo y osciloscopio en ALMACÉN)" : "");
             if ("esp32c6".equals(ble.getRemoteBoard())) boardLine += "\n¿Es una Waveshare ESP32-C6-LCD-1.47 o una Adafruit Feather ESP32-C6? Instala su firmware con ⚡ y elige la placa.";
             linkDetail.setText(remoteSummary() + (ble.getRemoteHeap() > 0 ? "  ·  " + (ble.getRemoteHeap() / 1024) + " KB libres" : "") + boardLine + fwLine);
         } else if (st == EspLink.LINK_CONNECTING) {
@@ -865,13 +947,6 @@ public class MainActivity extends Activity implements EspLink.Listener {
         setUsable(btnScan, !flashing);
         setUsable(btnUsb, !flashing);
         setUsable(btnFlash, !flashing);
-        if (imageRow != null) {
-            imageRow.setVisibility(ble.hasScreen() ? View.VISIBLE : View.GONE);
-            if (ble.hasScreen()) {
-                java.io.File f = new java.io.File(getFilesDir(), "imagen_placa.png");
-                if (f.exists()) imageThumb.setImageBitmap(BitmapFactory.decodeFile(f.getPath()));
-            }
-        }
         btnDisconnect.setVisibility(st == EspLink.LINK_IDLE || flashing ? View.GONE : View.VISIBLE);
         String last = ble.getLastAddress();
         boolean showReconnect = last != null && st == EspLink.LINK_IDLE && !flashing;
@@ -1006,6 +1081,148 @@ public class MainActivity extends Activity implements EspLink.Listener {
                     f.pins[k] == f.trigPin, f.triggered);
         }
         updateScopeStatus(f);
+    }
+
+    // ---------------- Osciloscopio en la pantalla de la placa ----------------
+    private void setupScopeLcd() {
+        scopeStatus = content.findViewById(R.id.scopeStatus);
+        scopeTime = content.findViewById(R.id.scopeTime);
+        scopeVolt = content.findViewById(R.id.scopeVolt);
+        scopeTrig = content.findViewById(R.id.scopeTrig);
+        btnScopeRun = content.findViewById(R.id.btnScopeRun);
+        lcdChips = content.findViewById(R.id.lcdChips);
+        lcdMeasure = content.findViewById(R.id.lcdMeasure);
+        lcdPins = new int[0];
+        lcdLast = null;
+        DPadView pad = content.findViewById(R.id.dpad);
+        pad.setListener(new DPadView.Listener() {
+            @Override
+            public void onPad(int dir) {
+                switch (dir) {
+                    case DPadView.LEFT:
+                        if (lcdTimeIdx > 0) lcdTimeIdx--;
+                        break;
+                    case DPadView.RIGHT:
+                        if (lcdTimeIdx < TIME_DIVS_US.length - 1) lcdTimeIdx++;
+                        break;
+                    case DPadView.UP:
+                        if (lcdVoltIdx < VOLT_DIVS.length - 1) lcdVoltIdx++;
+                        break;
+                    default:
+                        if (lcdVoltIdx > 0) lcdVoltIdx--;
+                        break;
+                }
+                sendLcdScope();
+                updateLcdLabels();
+            }
+        });
+        btnScopeRun.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                lcdPaused = !lcdPaused;
+                sendLcdScope();
+                updateLcdLabels();
+            }
+        });
+        rebuildLcdChips(new int[0]);
+        updateLcdLabels();
+        updateLcdStatus();
+        sendLcdScope();
+    }
+
+    private void sendLcdScope() {
+        if (screen != SCREEN_SCOPE_LCD || !ble.hasScreen()) return;
+        ble.setLcdScope(TIME_DIVS_US[lcdTimeIdx], lcdTrig, lcdChan, (int) Math.round(VOLT_DIVS[lcdVoltIdx] * 1000), !lcdPaused);
+    }
+
+    private void updateLcdLabels() {
+        if (screen != SCREEN_SCOPE_LCD || scopeTime == null) return;
+        scopeTime.setText("⏱ " + timeDivText(TIME_DIVS_US[lcdTimeIdx]));
+        double v = VOLT_DIVS[lcdVoltIdx];
+        scopeVolt.setText("⚡ " + (v < 1 ? String.format(Locale.US, "%d mV/div", Math.round(v * 1000)) : String.format(Locale.US, "%.0f V/div", v)));
+        scopeTrig.setText((lcdChan >= 0 ? "En la placa: GPIO " + lcdChan : "En la placa: todos los pines")
+                + "\nDisparo: " + (lcdTrig >= 0 ? "GPIO " + lcdTrig : "primer pin") + " ↑");
+        btnScopeRun.setText(lcdPaused ? R.string.scope_resume : R.string.scope_pause);
+    }
+
+    private void updateLcdStatus() {
+        if (screen != SCREEN_SCOPE_LCD || scopeStatus == null) return;
+        EspLink.ScreenStatus st = ble.getScreenStatus();
+        if (!ble.hasScreen()) {
+            scopeStatus.setText("Enlaza la Waveshare ESP32-C6-LCD-1.47 (ENLAZAR ESP32) para dibujar el osciloscopio en su pantalla.");
+        } else if (st != null && "ocupada".equals(st.showing)) {
+            scopeStatus.setText("Tu programa está usando el SPI (lo comparte con la pantalla): para verlo en la placa, usa un programa sin SPI.");
+        } else if (lcdPaused) {
+            scopeStatus.setText("En pausa: la placa mantiene la última captura. Pulsa SEGUIR para volver a medir.");
+        } else if (lcdLast == null) {
+            scopeStatus.setText(st == null && ble.isFirmwareOutdated() ? "⚠ Actualiza el firmware de la placa (⚡ en ENLAZAR) para usar el osciloscopio en su pantalla."
+                    : "Arrancando el osciloscopio en la pantalla de la placa...");
+        } else if (lcdLast.pins.length == 0) {
+            scopeStatus.setText("La placa no tiene ningún pin de salida activo: carga un programa que use pines como salida.");
+        } else {
+            scopeStatus.setText(String.format(Locale.US, "La placa dibuja %d %s a %.1f capturas/s%s", lcdLast.pins.length,
+                    lcdLast.pins.length == 1 ? "señal" : "señales", lcdLast.fps10 / 10.0,
+                    lcdLast.trigPin >= 0 ? (lcdLast.triggered ? " · disparado" : " · sin disparo (libre)") : ""));
+        }
+    }
+
+    private void rebuildLcdChips(int[] pins) {
+        if (lcdChips == null) return;
+        lcdPins = pins;
+        lcdChips.removeAllViews();
+        int n = pins.length + 1;
+        for (int k = 0; k < n; k++) {
+            final int pin = k == 0 ? -1 : pins[k - 1];
+            Button b = new Button(this, null, 0, R.style.SmallButton);
+            boolean sel = pin == lcdChan || (k == 0 && lcdChan < 0);
+            b.setText((sel ? "● " : "") + (pin < 0 ? "TODOS" : "GPIO " + pin));
+            b.setTextSize(12);
+            b.setAlpha(sel ? 1f : 0.65f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (k > 0) lp.leftMargin = dp(6);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    lcdChan = pin;
+                    if (pin >= 0) lcdTrig = pin;   // al ver un solo pin se dispara con el
+                    sendLcdScope();
+                    rebuildLcdChips(lcdPins);
+                    updateLcdLabels();
+                }
+            });
+            lcdChips.addView(b, lp);
+        }
+    }
+
+    private static String hzText(double hz) {
+        if (hz <= 0) return "   ---   ";
+        if (hz >= 1e6) return String.format(Locale.US, "%.2f MHz", hz / 1e6);
+        if (hz >= 1e3) return String.format(Locale.US, "%.2f kHz", hz / 1e3);
+        return String.format(Locale.US, "%.1f Hz", hz);
+    }
+
+    @Override
+    public void onLcdScope(EspLink.LcdScopeInfo info) {
+        if (screen != SCREEN_SCOPE_LCD || lcdMeasure == null) return;
+        lcdLast = info;
+        if (!java.util.Arrays.equals(info.pins, lcdPins)) rebuildLcdChips(info.pins);
+        StringBuilder b = new StringBuilder();
+        for (int k = 0; k < info.pins.length; k++) {
+            if (b.length() > 0) b.append('\n');
+            b.append(String.format(Locale.US, "GPIO %-3d %s  %5.1f %%  %.2f Vpp%s", info.pins[k], hzText(info.hz[k]), info.duty[k],
+                    info.vppmV[k] / 1000.0, info.analog[k] ? "  ∿" : ""));
+        }
+        lcdMeasure.setText(b.length() == 0 ? "Sin pines activos." : b);
+        updateLcdStatus();
+    }
+
+    @Override
+    public void onScreenStatus() {
+        refreshScreenRow();
+        updateLcdStatus();
+        // en el mando del osciloscopio, si la placa no lo esta dibujando (p. ej. se reinicio), se vuelve a pedir
+        EspLink.ScreenStatus st = ble.getScreenStatus();
+        if (screen == SCREEN_SCOPE_LCD && st != null && !"osciloscopio".equals(st.showing) && !"ocupada".equals(st.showing)) sendLcdScope();
     }
 
     // ---------------- USB ----------------
@@ -1178,8 +1395,10 @@ public class MainActivity extends Activity implements EspLink.Listener {
     public void onLinkChanged() {
         updateHeader();
         refreshLink();
-        refreshHomeImageButton();
+        refreshScopeButtons();
+        refreshScreenRow();
         if (screen == SCREEN_SCOPE && ble.getLinkState() != EspLink.LINK_READY) updateScopeStatus(null);
+        if (screen == SCREEN_SCOPE_LCD) updateLcdStatus();
         if (screen == SCREEN_STORE && programAdapter != null) programAdapter.notifyDataSetChanged();
     }
 
@@ -1407,6 +1626,8 @@ public class MainActivity extends Activity implements EspLink.Listener {
             handleImport(data.getData());
         } else if (requestCode == REQ_IMAGE && resultCode == RESULT_OK && data != null && data.getData() != null) {
             loadPickedImage(data.getData());
+        } else if (requestCode == REQ_VIDEO && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            loadPickedVideo(data.getData());
         }
     }
 
@@ -1470,29 +1691,43 @@ public class MainActivity extends Activity implements EspLink.Listener {
 
     /** La foto ajustada a la pantalla (172x320), con el giro, el encuadre y los colores elegidos. */
     private Bitmap renderForScreen() {
-        Bitmap src = imageSource;
-        if (imageRotation != 0) {
-            Matrix m = new Matrix();
-            m.postRotate(imageRotation);
-            src = Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
+        return renderFrame(imageSource, imageRotation, imageFit, imageColors, EspLink.SCREEN_W, EspLink.SCREEN_H);
+    }
+
+    /**
+     * Una imagen girada, encuadrada (recortar para llenar o encajar entera) y con los colores elegidos,
+     * al tamano W x H. Si la imagen es mucho mas grande se reduce a mitades antes (sin dientes de sierra).
+     */
+    private static Bitmap renderFrame(Bitmap src, int rotation, boolean fit, int colors, int W, int H) {
+        boolean swap = rotation == 90 || rotation == 270;
+        float rw = swap ? src.getHeight() : src.getWidth(), rh = swap ? src.getWidth() : src.getHeight();
+        float sc = fit ? Math.min(W / rw, H / rh) : Math.max(W / rw, H / rh);
+        Bitmap s = src;
+        while (sc < 0.5f && s.getWidth() >= 4 && s.getHeight() >= 4) {
+            Bitmap h = Bitmap.createScaledBitmap(s, s.getWidth() / 2, s.getHeight() / 2, true);
+            if (s != src) s.recycle();
+            s = h;
+            sc *= 2;
         }
-        int W = EspLink.SCREEN_W, H = EspLink.SCREEN_H;
         Bitmap out = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
         c.drawColor(0xFF000000);
-        float sx = (float) W / src.getWidth(), sy = (float) H / src.getHeight();
-        float sc = imageFit ? Math.min(sx, sy) : Math.max(sx, sy);
-        float w = src.getWidth() * sc, h = src.getHeight() * sc;
-        RectF dst = new RectF((W - w) / 2f, (H - h) / 2f, (W + w) / 2f, (H + h) / 2f);
-        Paint p = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
-        c.drawBitmap(src, null, dst, p);
-        if (imageColors != 0) {
+        Matrix m = new Matrix();
+        m.postTranslate(-s.getWidth() / 2f, -s.getHeight() / 2f);
+        m.postRotate(rotation);
+        float k = fit ? Math.min(W / (swap ? (float) s.getHeight() : s.getWidth()), H / (swap ? (float) s.getWidth() : s.getHeight()))
+                : Math.max(W / (swap ? (float) s.getHeight() : s.getWidth()), H / (swap ? (float) s.getWidth() : s.getHeight()));
+        m.postScale(k, k);
+        m.postTranslate(W / 2f, H / 2f);
+        c.drawBitmap(s, m, new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG));
+        if (s != src) s.recycle();
+        if (colors != 0) {
             int[] px = new int[W * H];
             out.getPixels(px, 0, W, 0, 0, W, H);
             for (int i = 0; i < px.length; i++) {
                 int v = px[i];
                 int r = (v >> 16) & 255, g = (v >> 8) & 255, b = v & 255;
-                px[i] = imageColors == 1 ? (0xFF000000 | (b << 16) | (g << 8) | r) : (0xFF000000 | ((255 - r) << 16) | ((255 - g) << 8) | (255 - b));
+                px[i] = colors == 1 ? (0xFF000000 | (b << 16) | (g << 8) | r) : (0xFF000000 | ((255 - r) << 16) | ((255 - g) << 8) | (255 - b));
             }
             out.setPixels(px, 0, W, 0, 0, W, H);
         }
@@ -1578,10 +1813,470 @@ public class MainActivity extends Activity implements EspLink.Listener {
     public void onImageResult(boolean ok, String message) {
         if (ok) {
             toast("✔ Imagen enviada: ya se ve en la pantalla de la placa");
-            refreshLink();
+            refreshScreenRow();
         } else {
             dialog().setTitle("No se pudo enviar la imagen").setMessage(message).setPositiveButton("OK", null).show();
         }
+    }
+
+    // ---------------- Foto y video en la pantalla de la placa (ALMACEN) ----------------
+    private void imageOptions() {
+        if (!ble.hasScreen()) {
+            toast("Enlaza la Waveshare ESP32-C6-LCD-1.47 para mandarle una foto");
+            return;
+        }
+        final EspLink.ScreenStatus st = ble.getScreenStatus();
+        if (st == null || !st.hasImage) {
+            pickImage();
+            return;
+        }
+        final List<String> opts = new ArrayList<>();
+        opts.add("Elegir otra foto de la galería");
+        if ("video".equals(st.showing)) opts.add("Mostrar la foto (para el vídeo)");
+        opts.add("Borrar la foto de la placa");
+        dialog().setTitle("Foto en la placa")
+                .setItems(opts.toArray(new CharSequence[0]), new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        String o = opts.get(which);
+                        if (o.startsWith("Elegir")) pickImage();
+                        else if (o.startsWith("Mostrar")) ble.screenCommand("v0");
+                        else ble.screenCommand("id");
+                    }
+                })
+                .setNegativeButton("CANCELAR", null)
+                .show();
+    }
+
+    private void videoOptions() {
+        if (!ble.hasScreen()) {
+            toast("Enlaza la Waveshare ESP32-C6-LCD-1.47 para mandarle un vídeo");
+            return;
+        }
+        if (ble.isVideoSending()) {
+            dialog().setTitle("Enviando vídeo")
+                    .setMessage("Se está enviando un vídeo a la placa (" + ble.getVideoPercent() + "%). ¿Cancelar el envío?")
+                    .setPositiveButton("CANCELAR ENVÍO", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int w) {
+                            ble.cancelVideo();
+                        }
+                    })
+                    .setNegativeButton("SEGUIR", null)
+                    .show();
+            return;
+        }
+        final EspLink.ScreenStatus st = ble.getScreenStatus();
+        if (st == null || st.videoFrames == 0) {
+            pickVideo();
+            return;
+        }
+        final boolean playing = "video".equals(st.showing);
+        final String[] opts = {"Elegir otro vídeo de la galería", playing ? "Parar el vídeo" : "Reproducir el vídeo guardado", "Borrar el vídeo de la placa"};
+        dialog().setTitle("Vídeo en la placa (" + st.videoFrames + " fotogramas, " + st.videoFps + " fps)")
+                .setItems(opts, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        if (which == 0) pickVideo();
+                        else if (which == 1) ble.screenCommand(playing ? "v0" : "v1");
+                        else ble.screenCommand("vd");
+                    }
+                })
+                .setNegativeButton("CANCELAR", null)
+                .show();
+    }
+
+    private void pickVideo() {
+        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+        i.setType("video/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        try {
+            startActivityForResult(Intent.createChooser(i, "Elige un vídeo"), REQ_VIDEO);
+        } catch (RuntimeException e) {
+            toast("No hay ninguna galería para elegir vídeos");
+        }
+    }
+
+    private static void releaseQuietly(MediaMetadataRetriever r) {
+        try {
+            r.release();
+        } catch (Exception e) {
+            // ya estaba cerrado
+        }
+    }
+
+    /** Un fotograma del video para la vista previa (desde el inicio elegido). */
+    private Bitmap videoFrameAt(Uri uri, long ms) throws IOException {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(this, uri);
+            Bitmap b = r.getFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (b == null) b = r.getFrameAtTime(ms * 1000L, MediaMetadataRetriever.OPTION_CLOSEST);
+            if (b == null) throw new IOException("Android no puede leer los fotogramas de este vídeo");
+            return b;
+        } finally {
+            releaseQuietly(r);
+        }
+    }
+
+    private void loadPickedVideo(Uri uri) {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(this, uri);
+            String d = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+            long dur = d == null ? 0 : Long.parseLong(d.trim());
+            if (dur <= 0) throw new IOException("no se pudo leer la duración del vídeo");
+            releaseQuietly(r);
+            Bitmap f = videoFrameAt(uri, Math.min(dur / 2, 500));
+            videoUri = uri;
+            videoDurMs = dur;
+            videoStartMs = 0;
+            videoPreview = f;
+            videoRotation = f.getWidth() > f.getHeight() ? 90 : 0;   // apaisado: se gira para la pantalla vertical
+            videoFit = false;
+            videoColors = 0;
+            showVideoPreview();
+        } catch (IOException | RuntimeException | OutOfMemoryError e) {
+            dialog().setTitle("No se pudo abrir el vídeo").setMessage(String.valueOf(e.getMessage())).setPositiveButton("OK", null).show();
+        } finally {
+            releaseQuietly(r);
+        }
+    }
+
+    private static String mmss(long ms) {
+        return String.format(Locale.US, "%d:%02d", ms / 60000, (ms / 1000) % 60);
+    }
+
+    private void showVideoPreview() {
+        final int W = videoFluid ? 86 : EspLink.SCREEN_W, H = videoFluid ? 160 : EspLink.SCREEN_H;
+        final int fps = videoFluid ? 30 : 15;
+        long clip = Math.min(VIDEO_MAX_MS, videoDurMs - videoStartMs);
+        int frames = (int) Math.max(1, Math.round(clip * fps / 1000.0));
+        Bitmap shown = renderFrame(videoPreview, videoRotation, videoFit, videoColors, W, H);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(16), dp(10), dp(16), 0);
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(shown);
+        iv.setScaleType(ImageView.ScaleType.FIT_XY);
+        iv.setBackgroundColor(0xFF000000);
+        box.addView(iv, new LinearLayout.LayoutParams(dp(172), dp(320)));
+        final AlertDialog[] dlg = new AlertDialog[1];
+        // giro, encuadre y colores (como en la foto)
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        String[] names = {"↻ GIRAR", videoFit ? "▣ RECORTAR" : "▢ ENCAJAR", videoColors == 0 ? "◐ COLORES" : (videoColors == 1 ? "◐ R↔B" : "◐ INVERT.")};
+        for (int k = 0; k < 3; k++) {
+            final int which = k;
+            Button b = new Button(this, null, 0, R.style.SmallButton);
+            b.setText(names[k]);
+            b.setTextSize(11);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            lp.setMargins(dp(3), dp(10), dp(3), 0);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (which == 0) videoRotation = (videoRotation + 90) % 360;
+                    else if (which == 1) videoFit = !videoFit;
+                    else videoColors = (videoColors + 1) % 3;
+                    if (dlg[0] != null) dlg[0].dismiss();
+                    showVideoPreview();
+                }
+            });
+            row.addView(b, lp);
+        }
+        box.addView(row);
+        // modo: fluido (30 fps a media resolucion) o nitido (15 fps a resolucion completa)
+        LinearLayout modes = new LinearLayout(this);
+        modes.setOrientation(LinearLayout.HORIZONTAL);
+        for (int k = 0; k < 2; k++) {
+            final boolean fluid = k == 0;
+            Button b = new Button(this, null, 0, R.style.SmallButton);
+            boolean sel = fluid == videoFluid;
+            b.setText((sel ? "● " : "") + (fluid ? "FLUIDO 30 fps" : "NÍTIDO 15 fps"));
+            b.setTextSize(11);
+            b.setAlpha(sel ? 1f : 0.6f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            lp.setMargins(dp(3), dp(8), dp(3), 0);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    videoFluid = fluid;
+                    if (dlg[0] != null) dlg[0].dismiss();
+                    showVideoPreview();
+                }
+            });
+            modes.addView(b, lp);
+        }
+        box.addView(modes);
+        // trozo del video (si dura mas de 10 s)
+        if (videoDurMs > VIDEO_MAX_MS + 300) {
+            LinearLayout seek = new LinearLayout(this);
+            seek.setOrientation(LinearLayout.HORIZONTAL);
+            seek.setGravity(Gravity.CENTER_VERTICAL);
+            for (int k = 0; k < 3; k++) {
+                if (k == 1) {
+                    TextView t = new TextView(this);
+                    t.setText("desde " + mmss(videoStartMs) + "\nhasta " + mmss(videoStartMs + clip));
+                    t.setTextColor(0xFFFFFFFF);
+                    t.setTextSize(12);
+                    t.setGravity(Gravity.CENTER);
+                    seek.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+                    continue;
+                }
+                final long step = k == 0 ? -1000 : 1000;
+                Button b = new Button(this, null, 0, R.style.SmallButton);
+                b.setText(k == 0 ? "◀ −1 s" : "+1 s ▶");
+                b.setTextSize(11);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.setMargins(dp(3), dp(8), dp(3), 0);
+                b.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        long ns = Math.max(0, Math.min(videoDurMs - VIDEO_MAX_MS, videoStartMs + step));
+                        if (ns == videoStartMs) return;
+                        try {
+                            videoPreview = videoFrameAt(videoUri, ns + 500);
+                            videoStartMs = ns;
+                        } catch (IOException | RuntimeException e) {
+                            return;
+                        }
+                        if (dlg[0] != null) dlg[0].dismiss();
+                        showVideoPreview();
+                    }
+                });
+                seek.addView(b, lp);
+            }
+            box.addView(seek);
+        }
+        TextView hint = new TextView(this);
+        hint.setText(String.format(Locale.US, "%.1f s · %d fotogramas · %s.%s\nSe guarda en la placa y se repite en bucle. Por USB-C tarda unos segundos; por Bluetooth, uno o dos minutos.",
+                clip / 1000.0, frames,
+                videoFluid ? "Fluido: 86×160 ampliado al doble, a 30 fps" : "Nítido: 172×320, a 15 fps",
+                videoDurMs > VIDEO_MAX_MS + 300 ? "\nCaben 10 s: elige el trozo con ◀ ▶." : ""));
+        hint.setTextColor(0xB0FFFFFF);
+        hint.setTextSize(11);
+        hint.setPadding(0, dp(8), 0, 0);
+        box.addView(hint);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        dlg[0] = dialog().setTitle("Vídeo para la pantalla")
+                .setView(sv)
+                .setPositiveButton("PREPARAR Y ENVIAR", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        prepareVideo();
+                    }
+                })
+                .setNegativeButton("CANCELAR", null)
+                .show();
+    }
+
+    private interface Progress {
+        void step(String text);
+    }
+
+    /** Saca los fotogramas del trozo elegido, ya ajustados a la pantalla. */
+    private Bitmap[] extractVideoFrames(Uri uri, long startMs, long durMs, int fps, int n, int W, int H, int rot, boolean fit, int colors, Progress pr) throws IOException {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(this, uri);
+            Bitmap[] out = new Bitmap[n];
+            // Android 9 o superior: varios fotogramas seguidos de una vez (mucho mas rapido)
+            if (Build.VERSION.SDK_INT >= 28) {
+                try {
+                    String fc = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT);
+                    int total = fc == null ? 0 : Integer.parseInt(fc.trim());
+                    if (total > 0 && durMs > 0) {
+                        double srcFps = total * 1000.0 / durMs;
+                        int[] idx = new int[n];
+                        for (int i = 0; i < n; i++) idx[i] = (int) Math.min(total - 1, Math.floor((startMs + i * 1000.0 / fps) * srcFps / 1000.0));
+                        int vw = 1920, vh = 1080;
+                        try {
+                            vw = Integer.parseInt(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH).trim());
+                            vh = Integer.parseInt(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT).trim());
+                        } catch (RuntimeException e) {
+                            // tamano desconocido
+                        }
+                        int batch = (int) Math.max(1, Math.min(12, 24L * 1024 * 1024 / Math.max(1L, (long) vw * vh * 2)));
+                        MediaMetadataRetriever.BitmapParams bp = new MediaMetadataRetriever.BitmapParams();
+                        bp.setPreferredConfig(Bitmap.Config.RGB_565);
+                        int i = 0;
+                        while (i < n && !videoCancel) {
+                            int a = idx[i];
+                            int cnt = Math.min(batch, idx[n - 1] - a + 1);
+                            List<Bitmap> got = r.getFramesAtIndex(a, cnt, bp);
+                            if (got == null || got.isEmpty()) throw new IllegalStateException("sin fotogramas");
+                            while (i < n && idx[i] < a + cnt) {
+                                int j = Math.min(idx[i] - a, got.size() - 1);
+                                out[i] = renderFrame(got.get(j), rot, fit, colors, W, H);
+                                i++;
+                                pr.step("Sacando fotogramas: " + i + " de " + n);
+                            }
+                            for (Bitmap b : got) b.recycle();
+                        }
+                        return out;
+                    }
+                } catch (RuntimeException | OutOfMemoryError e) {
+                    out = new Bitmap[n];   // este movil no lo permite con este video: de uno en uno
+                }
+            }
+            Bitmap prev = null;
+            for (int i = 0; i < n && !videoCancel; i++) {
+                long tUs = startMs * 1000L + (long) i * 1000000L / fps;
+                Bitmap b = r.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST);
+                if (b != null) {
+                    prev = renderFrame(b, rot, fit, colors, W, H);
+                    b.recycle();
+                }
+                out[i] = prev;
+                pr.step("Sacando fotogramas: " + (i + 1) + " de " + n);
+            }
+            return out;
+        } finally {
+            releaseQuietly(r);
+        }
+    }
+
+    /** Fichero XRV1 para el firmware: cabecera y cada fotograma JPEG con su longitud. */
+    private static byte[] buildXrv(byte[][] jpg, int w, int h, int scale, int fps) {
+        int max = 0;
+        long total = 20;
+        for (byte[] j : jpg) {
+            max = Math.max(max, j.length);
+            total += 4 + j.length;
+        }
+        java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate((int) total).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        bb.put(new byte[]{'X', 'R', 'V', '1'});
+        bb.putShort((short) w).putShort((short) h).put((byte) scale).put((byte) fps).putShort((short) jpg.length).putInt(max).putInt(0);
+        for (byte[] j : jpg) bb.putInt(j.length).put(j);
+        return bb.array();
+    }
+
+    private void prepareVideo() {
+        if (!ble.hasScreen()) {
+            toast("Se ha desconectado la placa");
+            return;
+        }
+        if (ble.isVideoSending() || ble.isImageSending()) {
+            toast("Espera a que termine el envío anterior");
+            return;
+        }
+        final Uri uri = videoUri;
+        final long start = videoStartMs, dur = videoDurMs;
+        final boolean fluid = videoFluid;
+        final int W = fluid ? 86 : EspLink.SCREEN_W, H = fluid ? 160 : EspLink.SCREEN_H, fps = fluid ? 30 : 15, scale = fluid ? 2 : 1;
+        final int rot = videoRotation, colors = videoColors;
+        final boolean fit = videoFit;
+        final int n = (int) Math.max(1, Math.round(Math.min(VIDEO_MAX_MS, dur - start) * fps / 1000.0));
+        EspLink.ScreenStatus st = ble.getScreenStatus();
+        long free = st != null && st.freeForVideo > 0 ? st.freeForVideo : 1500000L;
+        final long budget = (long) (Math.min(free, 1800000L) * 0.95);
+        final TextView msg = new TextView(this);
+        msg.setTextColor(0xFFFFFFFF);
+        msg.setTextSize(14);
+        msg.setPadding(dp(22), dp(16), dp(22), dp(8));
+        msg.setText("Preparando el vídeo...");
+        videoCancel = false;
+        final AlertDialog pd = dialog().setTitle("Vídeo para la placa").setView(msg).setCancelable(false)
+                .setNegativeButton("CANCELAR", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        videoCancel = true;
+                    }
+                })
+                .show();
+        final Progress pr = new Progress() {
+            long last = 0;
+
+            @Override
+            public void step(final String text) {
+                long now = System.currentTimeMillis();
+                if (now - last < 150) return;
+                last = now;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        msg.setText(text);
+                    }
+                });
+            }
+        };
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String error = null;
+                byte[] xrv = null;
+                int quality = 0;
+                try {
+                    Bitmap[] frames = extractVideoFrames(uri, start, dur, fps, n, W, H, rot, fit, colors, pr);
+                    if (!videoCancel) {
+                        for (int i = 0; i < n; i++) if (frames[i] == null) frames[i] = i > 0 ? frames[i - 1] : null;
+                        if (frames[0] == null) throw new IOException("Android no pudo leer los fotogramas de este vídeo");
+                        // calidad JPEG: la mas alta con la que quepa en la memoria de la placa
+                        int q = 82;
+                        byte[][] jpg = new byte[n][];
+                        for (;;) {
+                            long total = 20;
+                            int max = 0;
+                            for (int i = 0; i < n && !videoCancel; i++) {
+                                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                                (frames[i] != null ? frames[i] : frames[0]).compress(Bitmap.CompressFormat.JPEG, q, bo);
+                                jpg[i] = bo.toByteArray();
+                                total += 4 + jpg[i].length;
+                                max = Math.max(max, jpg[i].length);
+                                pr.step("Comprimiendo (calidad " + q + "): " + (i + 1) + " de " + n);
+                            }
+                            if (videoCancel) break;
+                            if (total <= budget && max <= VIDEO_MAX_FRAME) break;
+                            if (q <= 20) {
+                                throw new IOException(String.format(Locale.US, "No cabe en la placa ni con la calidad mínima (%.1f MB de %.1f MB). Prueba el modo FLUIDO o un vídeo más sencillo.",
+                                        total / 1048576.0, budget / 1048576.0));
+                            }
+                            q = Math.max(20, q - (total > budget * 1.6 ? 16 : 8));
+                        }
+                        quality = q;
+                        if (!videoCancel) xrv = buildXrv(jpg, W, H, scale, fps);
+                    }
+                } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                    error = String.valueOf(e.getMessage());
+                }
+                final String err = error;
+                final byte[] data = xrv;
+                final int qq = quality;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            pd.dismiss();
+                        } catch (RuntimeException e) {
+                            // la actividad se cerro
+                        }
+                        if (videoCancel) return;
+                        if (err != null) {
+                            dialog().setTitle("No se pudo preparar el vídeo").setMessage(err).setPositiveButton("OK", null).show();
+                            return;
+                        }
+                        if (data == null) return;
+                        if (!ble.sendVideo(data)) {
+                            toast("Espera a que termine lo que está haciendo el ESP32");
+                            return;
+                        }
+                        toast(String.format(Locale.US, "Enviando %d fotogramas (%d KB, calidad %d) a la placa", n, data.length / 1024, qq));
+                        refreshScreenRow();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    @Override
+    public void onVideoResult(boolean ok, String message) {
+        refreshScreenRow();
+        if (ok) toast("✔ " + message + ": ya se ve en la placa");
+        else if (!"Envío cancelado".equals(message)) dialog().setTitle("No se pudo enviar el vídeo").setMessage(message).setPositiveButton("OK", null).show();
     }
 
     private void autoReconnect() {

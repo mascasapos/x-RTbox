@@ -37,15 +37,6 @@
             android:layout_marginTop="18dp"
             android:text="@string/menu_link" />
 
-        <Button
-            android:id="@+id/btnImage"
-            style="@style/NeonButton"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
-            android:text="@string/menu_image"
-            android:visibility="gone" />
-
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

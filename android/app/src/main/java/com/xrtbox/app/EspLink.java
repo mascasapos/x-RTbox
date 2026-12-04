@@ -106,6 +106,15 @@ public class EspLink {
 
         /** Fin del envio de una imagen a la pantalla de la placa. */
         void onImageResult(boolean ok, String message);
+
+        /** Fin del envio de un video a la pantalla de la placa. */
+        void onVideoResult(boolean ok, String message);
+
+        /** La placa con pantalla ha mandado su estado (que muestra, video guardado, fps reales). */
+        void onScreenStatus();
+
+        /** Resumen del osciloscopio que dibuja la placa en su pantalla (medidas de cada pin). */
+        void onLcdScope(LcdScopeInfo info);
     }
 
     // Placas que la app reconoce por el firmware X-RTbox que llevan
@@ -144,6 +153,27 @@ public class EspLink {
         public byte[][] data = new byte[0][];
         public int trigPin = -1;
         public boolean triggered;
+    }
+
+    /** Estado de la pantalla de la placa (mensaje F del firmware). */
+    public static final class ScreenStatus {
+        public String showing = "";     // logo, imagen, video, osciloscopio, ocupada
+        public boolean hasImage;
+        public int videoFrames, videoFps, videoScale;
+        public long freeForVideo;       // bytes que puede ocupar un video nuevo
+        public int realFps10;           // fps reales x10 (video u osciloscopio)
+        public long videoBytes;
+        public long time;               // cuando llego
+    }
+
+    /** Resumen del osciloscopio de la pantalla de la placa (mensaje q del firmware). */
+    public static final class LcdScopeInfo {
+        public int divUs, mvDiv, trigPin, chanPin, fps10;
+        public boolean triggered, running;
+        public int[] pins = new int[0];
+        public boolean[] analog = new boolean[0];
+        public double[] hz = new double[0], duty = new double[0];
+        public int[] vppmV = new int[0];
     }
 
     public interface UsbPermissionCallback {
@@ -216,6 +246,31 @@ public class EspLink {
                 notifyLink();
             }
             main.postDelayed(this, 200);
+        }
+    };
+    // video para la pantalla de la placa
+    private boolean videoSending = false;
+    private int videoFramesQueued = 0;
+    private int videoPercent = 0;
+    private ScreenStatus screenStatus = null;
+    private final Runnable videoProgress = new Runnable() {
+        @Override
+        public void run() {
+            if (!videoSending) return;
+            int left = queue.size();
+            int p = videoFramesQueued > 0 ? (int) ((videoFramesQueued - Math.min(left, videoFramesQueued)) * 100L / videoFramesQueued) : 0;
+            if (p != videoPercent) {
+                videoPercent = p;
+                computeBusy();
+                notifyLink();
+            }
+            main.postDelayed(this, 250);
+        }
+    };
+    private final Runnable videoTimeout = new Runnable() {
+        @Override
+        public void run() {
+            finishVideo(false, "La placa no confirmó el vídeo. Vuelve a intentarlo.");
         }
     };
     private final Runnable imageTimeout = new Runnable() {
@@ -438,6 +493,7 @@ public class EspLink {
         if (flashing) b = "INSTALANDO FIRMWARE " + flashPercent + "%";
         else if (sending) b = "CARGANDO PROGRAMA";
         else if (imageSending) b = "ENVIANDO IMAGEN " + imagePercent + "%";
+        else if (videoSending) b = "ENVIANDO VÍDEO " + videoPercent + "%";
         else if (link == LINK_CONNECTING) b = transport == TRANSPORT_USB ? "CONECTANDO POR USB" : (silentConnect ? "RECONECTANDO" : "CONECTANDO");
         else if (commandPending) b = commandText;
         else if (scanning) b = "BUSCANDO ESP32";
@@ -598,6 +654,7 @@ public class EspLink {
         remoteProgram = "";
         remoteFw = null;
         remoteBoard = "";
+        screenStatus = null;
         fwWarned = false;
         main.removeCallbacks(connectTimeout);
         main.postDelayed(connectTimeout, 15000);
@@ -670,6 +727,7 @@ public class EspLink {
         remoteProgram = "";
         remoteFw = null;
         remoteBoard = "";
+        screenStatus = null;
         fwWarned = false;
     }
 
@@ -1028,6 +1086,8 @@ public class EspLink {
 
     private void failSending(String msg) {
         if (sending) finishSending(false, msg);
+        if (imageSending) finishImage(false, msg);
+        if (videoSending) finishVideo(false, msg);
     }
 
     private void finishSending(boolean ok, String msg) {
@@ -1178,6 +1238,7 @@ public class EspLink {
         remoteProgram = "";
         remoteFw = null;
         remoteBoard = "";
+        screenStatus = null;
         fwWarned = false;
         appendLine("» Conectando por USB-C (" + deviceName + ")...", KIND_SYS);
         computeBusy();
@@ -1289,6 +1350,7 @@ public class EspLink {
             remoteProgram = "";
             remoteFw = null;
             remoteBoard = "";
+        screenStatus = null;
             fwWarned = false;
         }
     }
@@ -1344,7 +1406,7 @@ public class EspLink {
 
     /** Envia una imagen RGB565 (2 bytes por pixel, primero el byte alto) a la pantalla de la placa. */
     public boolean sendImage(byte[] rgb565, int w, int h) {
-        if (link != LINK_READY || sending || imageSending || flashing) return false;
+        if (link != LINK_READY || sending || imageSending || videoSending || flashing) return false;
         CRC32 crc = new CRC32();
         crc.update(rgb565);
         queue.add(("G" + rgb565.length + "|" + Long.toHexString(crc.getValue()) + "|" + w + "|" + h).getBytes(StandardCharsets.UTF_8));
@@ -1381,6 +1443,159 @@ public class EspLink {
         computeBusy();
         notifyLink();
         for (Listener l : new ArrayList<>(listeners)) l.onImageResult(ok, msg);
+    }
+
+    // ------------------------------------------------------------------
+    //  Video y control de la pantalla de la placa
+    // ------------------------------------------------------------------
+    private static final int VIDEO_USB_CHUNK = 600;
+
+    public boolean isVideoSending() {
+        return videoSending;
+    }
+
+    public int getVideoPercent() {
+        return videoPercent;
+    }
+
+    /** Ultimo estado recibido de la pantalla de la placa (o null). */
+    public ScreenStatus getScreenStatus() {
+        return hasScreen() ? screenStatus : null;
+    }
+
+    /** Pide a la placa el estado de su pantalla (llega en onScreenStatus). */
+    public void requestScreenStatus() {
+        if (hasScreen()) enqueue("Ci".getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Orden para la pantalla: v1 reproducir video, v0 pararlo, vd borrarlo, id borrar la imagen. */
+    public void screenCommand(String cmd) {
+        if (hasScreen()) enqueue(("C" + cmd).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Envia un video (fichero XRV1 con los fotogramas en JPEG) a la pantalla de la placa. */
+    public boolean sendVideo(byte[] xrv) {
+        if (link != LINK_READY || sending || imageSending || videoSending || flashing) return false;
+        CRC32 crc = new CRC32();
+        crc.update(xrv);
+        queue.add(("V" + xrv.length + "|" + Long.toHexString(crc.getValue())).getBytes(StandardCharsets.UTF_8));
+        int chunk = transport == TRANSPORT_USB ? VIDEO_USB_CHUNK : Math.max(19, Math.min(mtu - 4, 500));
+        int frames = 1;
+        for (int off = 0; off < xrv.length; off += chunk) {
+            int n = Math.min(chunk, xrv.length - off);
+            byte[] f = new byte[n + 1];
+            f[0] = 'U';
+            System.arraycopy(xrv, off, f, 1, n);
+            queue.add(f);
+            frames++;
+        }
+        queue.add(new byte[]{'N'});
+        videoFramesQueued = frames + 1;
+        videoSending = true;
+        videoPercent = 0;
+        appendLine("» Enviando el vídeo a la pantalla (" + (xrv.length / 1024) + " KB)...", KIND_SYS);
+        main.removeCallbacks(videoTimeout);
+        // por Bluetooth van unos 15-30 KB/s; la placa ademas lo graba en su memoria
+        main.postDelayed(videoTimeout, 60000L + xrv.length / (transport == TRANSPORT_USB ? 8 : 4));
+        main.postDelayed(videoProgress, 250);
+        computeBusy();
+        notifyLink();
+        pump();
+        return true;
+    }
+
+    /** Cancela un envio de video en curso. */
+    public void cancelVideo() {
+        if (!videoSending) return;
+        byte[] head = writing ? queue.peek() : null;   // la que ya esta saliendo termina normalmente
+        queue.clear();
+        if (head != null) queue.add(head);
+        finishVideo(false, "Envío cancelado");
+    }
+
+    private void finishVideo(boolean ok, String msg) {
+        if (!videoSending) return;
+        videoSending = false;
+        main.removeCallbacks(videoTimeout);
+        main.removeCallbacks(videoProgress);
+        appendLine((ok ? "✔ " : "✖ ") + msg, ok ? KIND_OK : KIND_ERR);
+        computeBusy();
+        notifyLink();
+        for (Listener l : new ArrayList<>(listeners)) l.onVideoResult(ok, msg);
+        requestScreenStatus();
+    }
+
+    private void screenStatusFrame(String f) {
+        String[] p = f.split("\\|", -1);
+        if (p.length < 7) return;
+        try {
+            ScreenStatus s = new ScreenStatus();
+            s.showing = p[0].trim();
+            s.hasImage = "1".equals(p[1].trim());
+            s.videoFrames = Integer.parseInt(p[2].trim());
+            s.videoFps = Integer.parseInt(p[3].trim());
+            s.videoScale = Integer.parseInt(p[4].trim());
+            s.freeForVideo = Long.parseLong(p[5].trim());
+            s.realFps10 = Integer.parseInt(p[6].trim());
+            s.videoBytes = p.length > 7 ? Long.parseLong(p[7].trim()) : 0;
+            s.time = System.currentTimeMillis();
+            screenStatus = s;
+        } catch (RuntimeException e) {
+            return;
+        }
+        for (Listener l : new ArrayList<>(listeners)) l.onScreenStatus();
+    }
+
+    // ---- osciloscopio dibujado en la pantalla de la placa ----
+    private boolean lcdScopeOn = false;
+
+    /** Arranca o ajusta el osciloscopio de la pantalla de la placa (chanPin -1 = todos los pines). */
+    public void setLcdScope(int divUs, int trigPin, int chanPin, int mvPerDiv, boolean run) {
+        if (!hasScreen()) return;
+        lcdScopeOn = true;
+        enqueue(("Cs" + divUs + "|" + trigPin + "|" + chanPin + "|" + mvPerDiv + "|" + (run ? 1 : 0)).getBytes(StandardCharsets.UTF_8));
+    }
+
+    public void stopLcdScope() {
+        if (!lcdScopeOn) return;
+        lcdScopeOn = false;
+        if (link == LINK_READY) enqueue("Cx".getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void lcdScopeFrame(String f) {
+        String[] p = f.split("\\|", -1);
+        if (p.length < 8) return;
+        try {
+            LcdScopeInfo in = new LcdScopeInfo();
+            in.divUs = Integer.parseInt(p[0].trim());
+            in.mvDiv = Integer.parseInt(p[1].trim());
+            in.trigPin = Integer.parseInt(p[2].trim());
+            in.triggered = "1".equals(p[3].trim());
+            in.chanPin = Integer.parseInt(p[4].trim());
+            in.fps10 = Integer.parseInt(p[5].trim());
+            in.running = "1".equals(p[6].trim());
+            String[] ch = p[7].isEmpty() ? new String[0] : p[7].split(";");
+            List<String> ok = new ArrayList<>();
+            for (String c : ch) if (c.split(":").length >= 4) ok.add(c);
+            int n = ok.size();
+            in.pins = new int[n];
+            in.analog = new boolean[n];
+            in.hz = new double[n];
+            in.duty = new double[n];
+            in.vppmV = new int[n];
+            for (int k = 0; k < n; k++) {
+                String[] q = ok.get(k).split(":");
+                String pin = q[0].trim();
+                in.analog[k] = pin.endsWith("a");
+                in.pins[k] = Integer.parseInt(pin.substring(0, pin.length() - 1));
+                in.hz[k] = Double.parseDouble(q[1]);
+                in.duty[k] = Double.parseDouble(q[2]);
+                in.vppmV[k] = Integer.parseInt(q[3].trim());
+            }
+            for (Listener l : new ArrayList<>(listeners)) l.onLcdScope(in);
+        } catch (RuntimeException e) {
+            // trama incompleta
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1623,6 +1838,23 @@ public class EspLink {
             case 'Q':
                 scopeChunk(new String(payload, StandardCharsets.UTF_8));
                 break;
+            case 'Z': {   // respuesta al envio de un video (o error al reproducirlo)
+                String z = new String(payload, StandardCharsets.UTF_8);
+                boolean ok = z.startsWith("1");
+                String m = z.length() > 2 ? z.substring(2) : z;
+                if (videoSending) finishVideo(ok, m);
+                else if (!ok) {
+                    appendLine("✖ " + m, KIND_ERR);
+                    notifyMessage(m);
+                }
+                break;
+            }
+            case 'F':
+                screenStatusFrame(new String(payload, StandardCharsets.UTF_8));
+                break;
+            case 'q':
+                lcdScopeFrame(new String(payload, StandardCharsets.UTF_8));
+                break;
             case 'T': {
                 String s = new String(payload, StandardCharsets.UTF_8);
                 String[] p = s.split("\\|", -1);
@@ -1640,6 +1872,7 @@ public class EspLink {
                     main.removeCallbacks(commandTimeout);
                 }
                 if (transport == TRANSPORT_USB && link == LINK_CONNECTING) onReady();
+                if (screenStatus == null && hasScreen()) requestScreenStatus();   // que muestra la pantalla
                 if (sending && gotReceived) {
                     if ("RUN".equals(remoteState) || "FIN".equals(remoteState)) {
                         finishSending(true, "Programa cargado");
