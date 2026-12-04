@@ -69,7 +69,7 @@ build esp32s3 "esp32:esp32:esp32s3:PartitionScheme=huge_app,CDCOnBoot=cdc" 0x0
 build esp32c3 "esp32:esp32:esp32c3:PartitionScheme=huge_app,CDCOnBoot=cdc" 0x0
 build esp32c6 "esp32:esp32:esp32c6:PartitionScheme=huge_app,CDCOnBoot=cdc" 0x0
 # placas con firmware propio
-build esp32c6-ws147   "esp32:esp32:esp32c6:PartitionScheme=huge_app,CDCOnBoot=cdc" 0x0 esp32c6 "-DXRTBOX_WS_C6_LCD147=1"
+build esp32c6-ws147   "esp32:esp32:esp32c6:PartitionScheme=no_ota,CDCOnBoot=cdc" 0x0 esp32c6 "-DXRTBOX_WS_C6_LCD147=1"
 build esp32c6-feather "esp32:esp32:adafruit_feather_esp32c6:PartitionScheme=huge_app,CDCOnBoot=cdc" 0x0 esp32c6
 
 ls -la "$ASSETS"

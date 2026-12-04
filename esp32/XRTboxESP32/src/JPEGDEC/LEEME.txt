@@ -1,0 +1,3 @@
+JPEGDEC 1.8.5 (https://github.com/bitbank2/JPEGDEC), de Larry Bank / BitBank Software.
+Licencia Apache 2.0 (fichero LICENSE). Se usa para descomprimir los fotogramas del video en la
+pantalla de la Waveshare ESP32-C6-LCD-1.47. Cambio: JPEGDEC.cpp solo se compila con XRTBOX_WS_C6_LCD147.

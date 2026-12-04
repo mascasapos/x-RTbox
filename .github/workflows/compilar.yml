@@ -52,6 +52,7 @@ jobs:
             firmware-out/*.bin
 
       - name: Publicar la descarga directa
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

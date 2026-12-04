@@ -17,6 +17,7 @@
 //  Core: "esp32" de Espressif 3.x (recomendado 3.3.x) en el Arduino IDE.
 //        (La 4.0 cambio la API de Bluetooth y no es compatible.)
 //  Menu Herramientas -> Partition Scheme -> "Huge APP (3MB No OTA/1MB SPIFFS)"
+//  (Waveshare ESP32-C6-LCD-1.47: "No OTA (2MB APP/2MB SPIFFS)", para que quepa el video)
 // =====================================================================
 
 #include <Arduino.h>
@@ -84,6 +85,12 @@
 #define TF_CS 4
 #else
 #define XRT_LCD 0
+#endif
+#if XRT_LCD
+#include <new>
+#include "driver/spi_master.h"
+#include "esp_heap_caps.h"
+#include "src/JPEGDEC/JPEGDEC.h"
 #endif
 
 // Las funciones de PWM, temporizadores, etc. son las del core 3.x.
@@ -211,6 +218,13 @@ static RxState bleRx, usbRx;
 
 // Peticion de captura del osciloscopio (aqui arriba por los prototipos que genera Arduino)
 struct ScopeReq { uint32_t divUs; int n; int trig; int dest; };
+#if XRT_LCD
+// osciloscopio dibujado en la pantalla de la placa (lo controla el movil)
+struct LcdScopeCfg { uint32_t divUs; int trig; int chan; int mvDiv; bool run; int dest; };
+struct ScText { int x, y; uint16_t c; char t[48]; };   // texto del osciloscopio de la pantalla
+static void lcdProgramWantsSpi();
+static void lcdProgramDoneSpi();
+#endif
 
 // La app esta conectada por USB si ha mandado alguna trama hace poco
 static std::atomic<uint32_t> lastUsbFrame(0);
@@ -1566,11 +1580,20 @@ class EspHal : public minic::Hal {
           p[3] = TF_CS;
         }
 #endif
+#if XRT_LCD
+        lcdProgramWantsSpi();   // la pantalla le deja el bus al programa
+#endif
         SPI.begin(p[0], p[1], p[2], p[3]);
         spiUsed = true;
         return 0;
       }
-      case NF_SPI_END: SPI.end(); spiUsed = false; return 0;
+      case NF_SPI_END:
+        SPI.end();
+        spiUsed = false;
+#if XRT_LCD
+        lcdProgramDoneSpi();
+#endif
+        return 0;
       case NF_SPI_BEGINTX: {
         int64_t v = (int64_t)a[0];
         uint32_t clk = (uint32_t)(v & 0xFFFFFFFFLL);
@@ -1982,6 +2005,9 @@ class EspHal : public minic::Hal {
     }
     if (spiUsed) SPI.end();
     spiUsed = false;
+#if XRT_LCD
+    lcdProgramDoneSpi();
+#endif
     // canales LEDC configurados con la API de ESP-IDF
     for (int m = 0; m < 2; m++)
       for (int c = 0; c < 32; c++)
@@ -2038,6 +2064,21 @@ static uint8_t scopeData[SCOPE_MAXPINS * SCOPE_MAXPTS];
 static char scopeHdr[180];
 static int scopeNp = 0, scopeN = 0;
 static uint8_t scopeSeq = 0;
+// datos de la ultima captura (para dibujarla en la pantalla de la placa)
+static int scopePins[SCOPE_MAXPINS], scopeSrc[SCOPE_MAXPINS];
+static int scopeTrigPin = -1;
+static bool scopeTrigOk = false;
+struct ScopeMeas { float hz; float duty; int vppmV; };
+static ScopeMeas scopeMeas[SCOPE_MAXPINS];
+#if XRT_LCD
+static const int LCD_SCOPE_N = 300;   // un punto por columna de la rejilla
+static portMUX_TYPE lcdScopeMux = portMUX_INITIALIZER_UNLOCKED;
+static LcdScopeCfg lcdScopeCfg = {1000, -1, -1, 1000, true, 0};
+static std::atomic<bool> lcdScopeOn(false);
+static std::atomic<bool> lcdScopeFrame(false);    // captura nueva para dibujar
+static std::atomic<bool> lcdScopeRedraw(false);   // volver a dibujar la ultima (cambio de escala)
+static TaskHandle_t lcdTaskH = nullptr;
+#endif
 
 static void scopeRequest(const char* p, size_t len, int dest) {
   std::string q(p, len);
@@ -2069,7 +2110,7 @@ static inline uint32_t scopeRead(int pin, int src, uint32_t in0, uint32_t in1) {
   return ((pin < 32 ? (in0 >> pin) : (in1 >> (pin - 32))) & 1u) ? 255u : 0u;
 }
 
-static void scopeCapture(const ScopeReq& r) {
+static void scopeCapture(const ScopeReq& r, bool forLcd) {
   int pins[SCOPE_MAXPINS], src[SCOPE_MAXPINS];
   int np = 0;
   for (int p = 0; p < SOC_GPIO_PIN_COUNT && p < 64 && np < SCOPE_MAXPINS; p++) {
@@ -2102,7 +2143,7 @@ static void scopeCapture(const ScopeReq& r) {
   // disparo: flanco de subida en el pin elegido (o el primero)
   if (ti >= 0) {
     double toUs = winUs * 2;
-    if (toUs < 30000) toUs = 30000;
+    if (toUs < (forLcd ? 15000 : 30000)) toUs = forLcd ? 15000 : 30000;
     if (toUs > 250000) toUs = 250000;
     uint32_t c0 = ESP.getCycleCount();
     uint32_t lim = (uint32_t)(toUs * mhz);
@@ -2159,6 +2200,17 @@ static void scopeCapture(const ScopeReq& r) {
     }
   }
   if (scopeAbort.load()) return;
+  for (int k = 0; k < np; k++) {
+    scopePins[k] = pins[k];
+    scopeSrc[k] = src[k];
+  }
+  scopeTrigPin = ti >= 0 ? pins[ti] : -1;
+  scopeTrigOk = trigOk;
+  if (forLcd) {
+    scopeNp = np;
+    scopeN = n;
+    return;
+  }
   // cabecera
   scopeSeq++;
   int len = snprintf(scopeHdr, sizeof scopeHdr, "%u|%lu|%d|", (unsigned)scopeSeq, (unsigned long)(winUs + 0.5), n);
@@ -2171,9 +2223,113 @@ static void scopeCapture(const ScopeReq& r) {
   scopeReady.store(true);
 }
 
+// Frecuencia, ciclo de trabajo y tension pico a pico de cada canal de la captura
+static void scopeMeasure(uint32_t divUs) {
+  double dtUs = (double)divUs * 10.0 / (scopeN > 0 ? scopeN : 1);
+  for (int k = 0; k < scopeNp; k++) {
+    const uint8_t* d = scopeData + k * scopeN;
+    int mn = 255, mx = 0;
+    for (int i = 0; i < scopeN; i++) {
+      if (d[i] < mn) mn = d[i];
+      if (d[i] > mx) mx = d[i];
+    }
+    int th = scopeSrc[k] >= 0 ? (mn + mx + 1) / 2 : 128;
+    // flancos de subida y de bajada: el periodo sale de los que haya mas (al menos dos)
+    int first[2] = {-1, -1}, last[2] = {-1, -1}, edges[2] = {0, 0}, high = 0;
+    for (int i = 0; i < scopeN; i++) {
+      if (d[i] >= th) high++;
+      if (i == 0 || mx - mn <= 20) continue;
+      int e = (d[i - 1] < th && d[i] >= th) ? 0 : (d[i - 1] >= th && d[i] < th) ? 1 : -1;
+      if (e < 0) continue;
+      if (first[e] < 0) first[e] = i;
+      last[e] = i;
+      edges[e]++;
+    }
+    int e = edges[1] > edges[0] ? 1 : 0;
+    ScopeMeas& m = scopeMeas[k];
+    m.hz = (edges[e] >= 2 && last[e] > first[e]) ? (float)((edges[e] - 1) * 1e6 / ((last[e] - first[e]) * dtUs)) : 0.0f;
+    m.duty = scopeN > 0 ? 100.0f * high / scopeN : 0.0f;
+    if (edges[e] >= 2 && last[e] > first[e]) {   // ciclo de trabajo con periodos enteros
+      int hc = 0;
+      for (int i = first[e]; i < last[e]; i++)
+        if (d[i] >= th) hc++;
+      m.duty = 100.0f * hc / (last[e] - first[e]);
+    }
+    m.vppmV = (mx - mn) * 3300 / 255;
+  }
+}
+
+#if XRT_LCD
+static void sendCtlQuiet(char type, const char* fmt, ...);
+static void lcdWake();
+
+// Resumen para el mando del movil: q<us/div>|<mV/div>|<disparo>|<disparado>|<canal>|<fps x10>|<marcha>|<pin><a/d>:<Hz>:<duty>:<mVpp>;...
+static void lcdScopeSummary(const LcdScopeCfg& c, int fps10) {
+  static uint32_t last = 0;
+  if (millis() - last < 200) return;
+  last = millis();
+  char ch[150];
+  int len = 0;
+  ch[0] = 0;
+  for (int k = 0; k < scopeNp && len < (int)sizeof(ch) - 24; k++)
+    len += snprintf(ch + len, sizeof(ch) - len, "%s%d%c:%.1f:%.1f:%d", k ? ";" : "", scopePins[k], scopeSrc[k] >= 0 ? 'a' : 'd',
+                    scopeMeas[k].hz, scopeMeas[k].duty, scopeMeas[k].vppmV);
+  sendCtlQuiet('q', "%u|%d|%d|%d|%d|%d|%d|%s", (unsigned)c.divUs, c.mvDiv, scopeTrigPin, scopeTrigOk ? 1 : 0, c.chan, fps10,
+               c.run ? 1 : 0, ch);
+}
+
+static std::atomic<int> lcdScopeFps10(0);
+
+// Una vuelta del osciloscopio de la pantalla: captura continua mientras esta en marcha
+static void lcdScopeStep() {
+  LcdScopeCfg c;
+  portENTER_CRITICAL(&lcdScopeMux);
+  c = lcdScopeCfg;
+  portEXIT_CRITICAL(&lcdScopeMux);
+  if (!c.run) {
+    lcdScopeSummary(c, 0);
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
+    return;
+  }
+  uint32_t t0 = millis();
+  while (lcdScopeFrame.load() && lcdScopeOn.load() && millis() - t0 < 1000) vTaskDelay(pdMS_TO_TICKS(2));
+  if (!lcdScopeOn.load()) return;
+  static uint32_t lastMs = 0;   // como mucho unas 20 capturas por segundo
+  uint32_t el = millis() - lastMs;
+  if (el < 50) vTaskDelay(pdMS_TO_TICKS(50 - el));
+  lastMs = millis();
+  ScopeReq r = {c.divUs, LCD_SCOPE_N, c.trig >= 0 ? c.trig : c.chan, 0};
+  scopeAbort.store(false);
+  scopeBusy.store(true);
+  scopeCapture(r, true);
+  scopeBusy.store(false);
+  if (scopeAbort.exchange(false) || !lcdScopeOn.load()) return;   // cambio de ajustes: otra captura
+  scopeMeasure(c.divUs);
+  lcdScopeFrame.store(true);
+  lcdWake();
+  static uint32_t fT0 = millis(), fN = 0;
+  fN++;
+  if (millis() - fT0 >= 2000) {
+    lcdScopeFps10.store((int)(fN * 10000UL / (millis() - fT0)));
+    fN = 0;
+    fT0 = millis();
+  }
+  lcdScopeSummary(c, lcdScopeFps10.load());
+}
+#endif
+
 static void scopeTask(void*) {
   for (;;) {
+#if XRT_LCD
+    if (lcdScopeOn.load()) {
+      lcdScopeStep();
+      continue;
+    }
+#endif
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+#if XRT_LCD
+    if (lcdScopeOn.load()) continue;   // el osciloscopio del movil no va mientras se usa el de la pantalla
+#endif
     while (scopeReady.load()) vTaskDelay(pdMS_TO_TICKS(5));   // espera a que se envie la anterior
     ScopeReq r;
     portENTER_CRITICAL(&scopeMux);
@@ -2181,46 +2337,225 @@ static void scopeTask(void*) {
     portEXIT_CRITICAL(&scopeMux);
     scopeAbort.store(false);
     scopeBusy.store(true);
-    scopeCapture(r);
+    scopeCapture(r, false);
     scopeBusy.store(false);
     if (scopeAbort.exchange(false)) xTaskNotifyGive(scopeTaskH);   // habia una peticion nueva
   }
 }
 
 // ---------------------------------------------------------------------
-//  Pantalla de la placa e imagen subida desde el movil
-//  G<bytes>|<crc32 hex>|<ancho>|<alto>, H<datos RGB565>..., J  ->  Y1|mensaje o Y0|error
+//  Pantalla de la placa (Waveshare ESP32-C6-LCD-1.47: ST7789 de 172x320)
+//
+//  Solo la toca la tarea xrtbox_lcd. Va por SPI con DMA (driver spi_master de
+//  ESP-IDF): mientras se envia un trozo de imagen, el procesador ya prepara el
+//  siguiente. Si un programa usa el SPI (SPI.begin), la pantalla le deja el bus
+//  y lo recupera cuando el programa termina.
+//
+//  Imagen:  G<bytes>|<crc32 hex>|<ancho>|<alto>, H<RGB565>..., J   ->  Y1|... o Y0|...
+//  Video:   V<bytes>|<crc32 hex>, U<datos>..., N                   ->  Z1|... o Z0|...
+//  Control: Cv1 reproducir video, Cv0 pararlo, Cvd borrarlo, Cid borrar la imagen,
+//           Ci estado, Cx salir del osciloscopio,
+//           Cs<us/div>|<pin disparo>|<pin a ver o -1 = todos>|<mV/div>|<marcha 0/1>  osciloscopio
+//  Estado:  F<que se ve>|<imagen 0/1>|<fotogramas>|<fps>|<escala>|<bytes libres para video>|<fps reales x10>|<bytes del video>
+//
+//  Fichero de video (XRV1, little endian): "XRV1", u16 ancho, u16 alto, u8 escala (1 o 2),
+//  u8 fps, u16 fotogramas, u32 JPEG mas grande, u32 reservado; despues cada fotograma:
+//  u32 longitud + JPEG. Escala 2 = video de 86x160 ampliado al doble (modo fluido).
 // ---------------------------------------------------------------------
 static std::atomic<bool> lcdRedraw(false);
 #if XRT_LCD
 static const char* IMG_PATH = "/xrtbox_imagen.rgb";
 static const char* IMG_TMP = "/xrtbox_imagen.tmp";
-static bool lcdInited = false;
-static File imgFile;
-static bool imgActive = false;
-static size_t imgExpected = 0, imgGot = 0;
-static uint32_t imgCrc = 0, imgCrcWant = 0;
+static const char* VID_PATH = "/xrtbox_video.xrv";
+static const char* VID_TMP = "/xrtbox_video.tmp";
+static const char* MODE_PATH = "/xrtbox_pantalla.txt";
+static const uint32_t LCD_SPI_HZ = 40000000;
+static const int LCD_NBUF = 3;
+static const size_t LCD_BUFSZ = LCD_W * 32 * 2;   // 32 lineas en vertical, 17 en horizontal
+static const size_t XRV_HDR = 20;
+static const uint32_t XRV_MAXFRAME = 60000;
 
-static void lcdCmd(uint8_t c, const uint8_t* d, size_t n) {
-  digitalWrite(LCD_CS, LOW);
-  digitalWrite(LCD_DC, LOW);
-  SPI.transfer(c);
-  if (n) {
-    digitalWrite(LCD_DC, HIGH);
-    SPI.writeBytes(d, n);
-  }
-  digitalWrite(LCD_CS, HIGH);
+static spi_device_handle_t lcdDev = nullptr;
+static spi_transaction_t lcdTr[LCD_NBUF];
+static uint8_t* lcdBuf[LCD_NBUF] = {nullptr, nullptr, nullptr};
+static int lcdBufIdx = 0, lcdTrIdx = 0, lcdInflight = 0;
+static int lcdOrientNow = -1;          // 0 vertical, 1 horizontal (osciloscopio)
+static bool lcdPanelReady = false;
+static bool lcdLightOn = false;
+static uint32_t lcdIdleSince = 0;
+static std::atomic<bool> lcdBusUp(false);
+static std::atomic<bool> lcdProgSpi(false);    // un programa usa el SPI
+static SemaphoreHandle_t lcdBusSem = nullptr;  // quien tiene el bus SPI (la pantalla o el programa)
+static bool lcdProgHolds = false;              // solo lo toca la tarea del interprete
+static std::atomic<bool> lcdWantVideo(false);
+static std::atomic<bool> lcdVideoOpen(false);
+static std::atomic<bool> lcdStatusReq(false);
+static std::atomic<int> lcdShowing(0);         // 0 logo, 1 imagen, 2 video, 3 osciloscopio, 4 ocupada
+static std::atomic<int> lcdFps10(0);
+
+static void lcdSetShowing(int v) {   // lo que se ve; si cambia, se avisa a la app
+  if (lcdShowing.exchange(v) != v) lcdStatusReq.store(true);
 }
 
-static void lcdBegin() {
-  SPI.begin(LCD_SCLK, -1, LCD_MOSI, -1);
-  SPI.beginTransaction(SPISettings(40000000, SPI_MSBFIRST, SPI_MODE0));
-  if (lcdInited) return;
-  pinMode(LCD_CS, OUTPUT);
+static void sendCtlQuiet(char type, const char* fmt, ...) {   // como sendCtl, sin repetirlo por el Serial
+  CtlMsg m;
+  m.text[0] = type;
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(m.text + 1, sizeof(m.text) - 1, fmt, ap);
+  va_end(ap);
+  if (ctlQueue && (bleConnected.load() || usbAppActive())) xQueueSend(ctlQueue, &m, 0);
+}
+
+// ---- bus SPI con DMA ----
+static bool lcdBufsReady() {
+  for (int i = 0; i < LCD_NBUF; i++) {
+    if (lcdBuf[i]) continue;
+    lcdBuf[i] = (uint8_t*)heap_caps_malloc(LCD_BUFSZ, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (!lcdBuf[i]) return false;
+  }
+  return true;
+}
+
+static void lcdWaitOne() {
+  spi_transaction_t* r = nullptr;
+  if (spi_device_get_trans_result(lcdDev, &r, pdMS_TO_TICKS(500)) == ESP_OK) lcdInflight--;
+  else lcdInflight = 0;
+}
+
+static void lcdFlush() {   // espera a que salga todo lo que esta en cola
+  while (lcdInflight > 0 && lcdDev) lcdWaitOne();
+  lcdInflight = 0;
+}
+
+static bool lcdBusInit() {
+  if (lcdBusUp.load()) return true;
+  if (xSemaphoreTake(lcdBusSem, 0) != pdTRUE) return false;   // lo tiene un programa
+  spi_bus_config_t bc;
+  memset(&bc, 0, sizeof bc);
+  bc.mosi_io_num = LCD_MOSI;
+  bc.miso_io_num = -1;
+  bc.sclk_io_num = LCD_SCLK;
+  bc.quadwp_io_num = -1;
+  bc.quadhd_io_num = -1;
+  bc.data4_io_num = -1;
+  bc.data5_io_num = -1;
+  bc.data6_io_num = -1;
+  bc.data7_io_num = -1;
+  bc.max_transfer_sz = LCD_BUFSZ + 64;
+  if (spi_bus_initialize(SPI2_HOST, &bc, SPI_DMA_CH_AUTO) != ESP_OK) {
+    xSemaphoreGive(lcdBusSem);
+    return false;
+  }
+  spi_device_interface_config_t dc;
+  memset(&dc, 0, sizeof dc);
+  dc.mode = 0;
+  dc.clock_speed_hz = LCD_SPI_HZ;
+  dc.spics_io_num = LCD_CS;
+  dc.queue_size = LCD_NBUF + 1;
+  if (spi_bus_add_device(SPI2_HOST, &dc, &lcdDev) != ESP_OK) {
+    spi_bus_free(SPI2_HOST);
+    lcdDev = nullptr;
+    xSemaphoreGive(lcdBusSem);
+    return false;
+  }
+  lcdInflight = 0;
+  lcdBusUp.store(true);
+  return true;
+}
+
+static void lcdBusFree() {
+  if (!lcdBusUp.load()) return;
+  lcdFlush();
+  spi_bus_remove_device(lcdDev);
+  lcdDev = nullptr;
+  spi_bus_free(SPI2_HOST);
+  pinMode(LCD_CS, OUTPUT);   // CS de la pantalla desconectado del SPI y en reposo
+  digitalWrite(LCD_CS, HIGH);
+  lcdBusUp.store(false);
+  xSemaphoreGive(lcdBusSem);
+}
+
+static void lcdBufsFree() {
+  for (int i = 0; i < LCD_NBUF; i++) {
+    if (lcdBuf[i]) heap_caps_free(lcdBuf[i]);
+    lcdBuf[i] = nullptr;
+  }
+}
+
+static void lcdSend(const uint8_t* d, size_t n) {   // envio sincrono (ordenes y parametros)
+  spi_transaction_t t;
+  memset(&t, 0, sizeof t);
+  t.length = n * 8;
+  if (n <= 4) {
+    t.flags = SPI_TRANS_USE_TXDATA;
+    memcpy(t.tx_data, d, n);
+  } else {
+    t.tx_buffer = d;
+  }
+  spi_device_polling_transmit(lcdDev, &t);
+}
+
+static void lcdCmd(uint8_t c, const uint8_t* d, size_t n) {
+  lcdFlush();
+  digitalWrite(LCD_DC, LOW);
+  lcdSend(&c, 1);
+  digitalWrite(LCD_DC, HIGH);
+  if (n) lcdSend(d, n);
+}
+
+static uint8_t* lcdNextBuf() {   // buffer libre (como mucho hay otros dos saliendo por DMA)
+  while (lcdInflight >= LCD_NBUF - 1) lcdWaitOne();
+  uint8_t* b = lcdBuf[lcdBufIdx];
+  lcdBufIdx = (lcdBufIdx + 1) % LCD_NBUF;
+  return b;
+}
+
+static void lcdQueue(const uint8_t* b, size_t n) {   // pixeles: se envian en segundo plano
+  if (!n) return;
+  spi_transaction_t& t = lcdTr[lcdTrIdx];
+  lcdTrIdx = (lcdTrIdx + 1) % LCD_NBUF;
+  memset(&t, 0, sizeof t);
+  t.length = n * 8;
+  t.tx_buffer = b;
+  if (spi_device_queue_trans(lcdDev, &t, pdMS_TO_TICKS(500)) == ESP_OK) lcdInflight++;
+}
+
+static void lcdOrient(int o) {
+  if (o == lcdOrientNow) return;
+  uint8_t v = o ? 0x70 : 0x00;   // horizontal: filas y columnas cambiadas (como la demo de Waveshare)
+  lcdCmd(0x36, &v, 1);
+  lcdOrientNow = o;
+}
+
+static void lcdWindow(int x0, int y0, int x1, int y1) {   // en la orientacion actual; deja la RAM lista para pixeles
+  int xo = lcdOrientNow == 1 ? 0 : LCD_XOFF;
+  int yo = lcdOrientNow == 1 ? LCD_XOFF : LCD_YOFF;
+  x0 += xo; x1 += xo; y0 += yo; y1 += yo;
+  uint8_t ca[4] = {(uint8_t)(x0 >> 8), (uint8_t)(x0 & 0xFF), (uint8_t)(x1 >> 8), (uint8_t)(x1 & 0xFF)};
+  uint8_t ra[4] = {(uint8_t)(y0 >> 8), (uint8_t)(y0 & 0xFF), (uint8_t)(y1 >> 8), (uint8_t)(y1 & 0xFF)};
+  lcdCmd(0x2A, ca, 4);
+  lcdCmd(0x2B, ra, 4);
+  lcdCmd(0x2C, nullptr, 0);
+}
+
+static void lcdLight() {
+  if (lcdLightOn) return;
+  digitalWrite(LCD_BL, HIGH);
+  lcdLightOn = true;
+}
+
+// Bus y pantalla listos para dibujar (false si el SPI lo tiene un programa)
+static bool lcdStart() {
+  if (lcdProgSpi.load()) return false;
+  if (!lcdBufsReady()) return false;
+  if (!lcdBusInit()) return false;
+  lcdIdleSince = millis();
+  if (lcdPanelReady) return true;
   pinMode(LCD_DC, OUTPUT);
   pinMode(LCD_RST, OUTPUT);
   pinMode(LCD_BL, OUTPUT);
-  digitalWrite(LCD_CS, HIGH);
+  digitalWrite(LCD_DC, HIGH);
   digitalWrite(LCD_BL, LOW);
   digitalWrite(LCD_RST, LOW);
   delay(20);
@@ -2229,10 +2564,11 @@ static void lcdBegin() {
   static const uint8_t porch[] = {0x0C, 0x0C, 0x00, 0x33, 0x33};
   static const uint8_t gp[] = {0xF0, 0x00, 0x04, 0x04, 0x04, 0x05, 0x29, 0x33, 0x3E, 0x38, 0x12, 0x12, 0x28, 0x30};
   static const uint8_t gn[] = {0xF0, 0x07, 0x0A, 0x0D, 0x0B, 0x07, 0x28, 0x33, 0x3E, 0x36, 0x14, 0x14, 0x29, 0x32};
+  static const uint8_t pw[] = {0xA4, 0xA1};
   uint8_t v;
   lcdCmd(0x11, nullptr, 0);   // salir del modo reposo
   delay(120);
-  v = 0x00; lcdCmd(0x36, &v, 1);   // orientacion vertical, RGB
+  v = 0x00; lcdCmd(0x36, &v, 1);   // vertical, RGB
   v = 0x05; lcdCmd(0x3A, &v, 1);   // 16 bits por pixel
   lcdCmd(0xB2, porch, sizeof porch);
   v = 0x35; lcdCmd(0xB7, &v, 1);
@@ -2242,79 +2578,662 @@ static void lcdBegin() {
   v = 0x13; lcdCmd(0xC3, &v, 1);
   v = 0x20; lcdCmd(0xC4, &v, 1);
   v = 0x0F; lcdCmd(0xC6, &v, 1);
-  static const uint8_t pw[] = {0xA4, 0xA1};
   lcdCmd(0xD0, pw, 2);
   lcdCmd(0xE0, gp, sizeof gp);
   lcdCmd(0xE1, gn, sizeof gn);
   lcdCmd(0x21, nullptr, 0);   // colores invertidos (panel IPS)
   lcdCmd(0x29, nullptr, 0);   // pantalla encendida
-  lcdInited = true;
+  lcdOrientNow = 0;
+  lcdPanelReady = true;
+  return true;
 }
 
-static void lcdEnd() {
-  SPI.endTransaction();
-  SPI.end();
+// ---- el programa pide el SPI (tarea del interprete) ----
+static void lcdWake() {
+  if (lcdTaskH) xTaskNotifyGive(lcdTaskH);
 }
 
-static void lcdWindow() {
-  uint8_t ca[4] = {0, LCD_XOFF, 0, (uint8_t)(LCD_XOFF + LCD_W - 1)};
-  uint8_t ra[4] = {0, LCD_YOFF, (uint8_t)((LCD_YOFF + LCD_H - 1) >> 8), (uint8_t)((LCD_YOFF + LCD_H - 1) & 0xFF)};
-  lcdCmd(0x2A, ca, 4);
-  lcdCmd(0x2B, ra, 4);
-  digitalWrite(LCD_CS, LOW);
-  digitalWrite(LCD_DC, LOW);
-  SPI.transfer(0x2C);   // escribir en memoria
-  digitalWrite(LCD_DC, HIGH);
+static void lcdProgramWantsSpi() {
+  if (lcdProgHolds || !lcdBusSem) return;
+  lcdProgSpi.store(true);
+  lcdWake();
+  // la tarea de la pantalla termina el trozo que esta enviando y suelta el bus
+  lcdProgHolds = xSemaphoreTake(lcdBusSem, pdMS_TO_TICKS(2000)) == pdTRUE;
 }
 
-static bool lcdDrawFile() {
+static void lcdProgramDoneSpi() {
+  if (lcdProgHolds) xSemaphoreGive(lcdBusSem);
+  lcdProgHolds = false;
+  if (lcdProgSpi.exchange(false)) {
+    lcdRedraw.store(true);
+    lcdWake();
+  }
+}
+
+// ---- imagen guardada y logo ----
+static bool lcdDrawImage() {
   File f = LittleFS.open(IMG_PATH, "r");
   if (!f) return false;
-  if (f.size() != (size_t)LCD_W * LCD_H * 2) { f.close(); return false; }
-  static uint8_t buf[2048];
-  lcdWindow();
-  size_t n;
-  while ((n = f.read(buf, sizeof buf)) > 0) SPI.writeBytes(buf, n);
-  digitalWrite(LCD_CS, HIGH);
+  if (f.size() != (size_t)LCD_W * LCD_H * 2) {
+    f.close();
+    return false;
+  }
+  lcdOrient(0);
+  lcdWindow(0, 0, LCD_W - 1, LCD_H - 1);
+  for (;;) {
+    uint8_t* b = lcdNextBuf();
+    size_t n = f.read(b, LCD_BUFSZ);
+    if (n == 0) break;
+    lcdQueue(b, n);
+    if (n < LCD_BUFSZ) break;
+  }
   f.close();
+  lcdFlush();
   return true;
 }
 
 // sin imagen: el simbolo de radiactividad en morado sobre negro
 static void lcdDrawLogo() {
-  static uint8_t row[LCD_W * 2];
   const uint16_t NEON = 0xB13F, DARK = 0x2008;
   const float cx = LCD_W / 2.0f, cy = LCD_H / 2.0f, R = 70.0f;
-  lcdWindow();
-  for (int y = 0; y < LCD_H; y++) {
-    for (int x = 0; x < LCD_W; x++) {
-      float dx = x - cx, dy = y - cy;
-      float r = sqrtf(dx * dx + dy * dy);
-      uint16_t c = 0x0000;
-      if (r < R * 1.18f) {
-        if (r >= R * 1.08f) c = NEON;                    // aro exterior
-        else if (r < R * 0.16f) c = NEON;                // centro
-        else if (r < R * 0.24f) c = 0x0000;
-        else if (r < R) {
-          float a = atan2f(dy, dx) * 57.2958f + 90.0f;   // grados, aspas arriba-izquierda-derecha
-          if (a < 0) a += 360.0f;
-          c = fmodf(a + 30.0f, 120.0f) >= 60.0f ? NEON : DARK;
+  lcdOrient(0);
+  lcdWindow(0, 0, LCD_W - 1, LCD_H - 1);
+  const int band = (int)(LCD_BUFSZ / (LCD_W * 2));
+  for (int y0 = 0; y0 < LCD_H; y0 += band) {
+    int rows = LCD_H - y0 < band ? LCD_H - y0 : band;
+    uint8_t* b = lcdNextBuf();
+    for (int r = 0; r < rows; r++) {
+      int y = y0 + r;
+      for (int x = 0; x < LCD_W; x++) {
+        float dx = x - cx, dy = y - cy;
+        float rr = sqrtf(dx * dx + dy * dy);
+        uint16_t c = 0x0000;
+        if (rr < R * 1.18f) {
+          if (rr >= R * 1.08f) c = NEON;                    // aro exterior
+          else if (rr < R * 0.16f) c = NEON;                // centro
+          else if (rr < R * 0.24f) c = 0x0000;
+          else if (rr < R) {
+            float a = atan2f(dy, dx) * 57.2958f + 90.0f;   // grados, aspas arriba-izquierda-derecha
+            if (a < 0) a += 360.0f;
+            c = fmodf(a + 30.0f, 120.0f) >= 60.0f ? NEON : DARK;
+          }
         }
+        size_t o = ((size_t)r * LCD_W + x) * 2;
+        b[o] = (uint8_t)(c >> 8);
+        b[o + 1] = (uint8_t)(c & 0xFF);
       }
-      row[2 * x] = (uint8_t)(c >> 8);
-      row[2 * x + 1] = (uint8_t)(c & 0xFF);
     }
-    SPI.writeBytes(row, sizeof row);
+    lcdQueue(b, (size_t)rows * LCD_W * 2);
   }
-  digitalWrite(LCD_CS, HIGH);
+  lcdFlush();
 }
 
-static void lcdShow() {
-  lcdBegin();
-  if (!lcdDrawFile()) lcdDrawLogo();
-  digitalWrite(LCD_BL, HIGH);
-  lcdEnd();
+// ---- video MJPEG ----
+static File vidF;
+static JPEGDEC* vidDec = nullptr;
+static uint8_t* vidJpg = nullptr;
+static uint16_t* vidRow = nullptr;   // una fila de bloques JPEG (16 lineas) a la resolucion del video
+static int vidW = 0, vidH = 0, vidScale = 1, vidFps = 30, vidFrames = 0, vidIdx = 0;
+static uint32_t vidMax = 0;
+static int64_t vidNext = 0, vidT0 = 0;
+static uint32_t vidCount = 0;
+static bool vidSizeOk = false;
+
+static uint32_t rd32(const uint8_t* p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
+static uint16_t rd16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+
+// Lee y comprueba la cabecera de un video (y, si walk, todas las longitudes)
+static bool xrvCheck(File& f, int& w, int& h, int& scale, int& fps, int& frames, uint32_t& maxf, bool walk) {
+  uint8_t hd[XRV_HDR];
+  f.seek(0);
+  if (f.read(hd, XRV_HDR) != XRV_HDR || memcmp(hd, "XRV1", 4) != 0) return false;
+  w = rd16(hd + 4);
+  h = rd16(hd + 6);
+  scale = hd[8];
+  fps = hd[9];
+  frames = rd16(hd + 10);
+  maxf = rd32(hd + 12);
+  if (scale < 1 || scale > 2 || w * scale != LCD_W || h * scale != LCD_H) return false;
+  if (fps < 1 || fps > 60 || frames < 1 || maxf < 16 || maxf > XRV_MAXFRAME) return false;
+  if (!walk) return true;
+  size_t pos = XRV_HDR, size = f.size();
+  for (int i = 0; i < frames; i++) {
+    uint8_t lb[4];
+    f.seek(pos);
+    if (f.read(lb, 4) != 4) return false;
+    uint32_t len = rd32(lb);
+    if (len < 16 || len > maxf) return false;
+    pos += 4 + len;
+    if (pos > size) return false;
+  }
+  return pos == size;
 }
+
+static int vidDraw(JPEGDRAW* d) {
+  int w = vidW;
+  int x = d->x, cw = d->iWidthUsed;
+  if (x >= w) return 1;
+  if (x + cw > w) cw = w - x;
+  int rows = d->iHeight > 16 ? 16 : d->iHeight;
+  for (int r = 0; r < rows; r++) memcpy(vidRow + r * w + x, d->pPixels + r * d->iWidth, (size_t)cw * 2);
+  if (x + cw < w) return 1;   // falta el resto de la fila
+  uint8_t* b = lcdNextBuf();
+  if (vidScale == 1) {
+    memcpy(b, vidRow, (size_t)rows * w * 2);
+    lcdQueue(b, (size_t)rows * w * 2);
+  } else {   // cada pixel se convierte en 2x2
+    uint32_t* o = (uint32_t*)b;
+    for (int r = 0; r < rows; r++) {
+      const uint16_t* s = vidRow + r * w;
+      uint32_t* line = o + (size_t)r * 2 * w;
+      for (int i = 0; i < w; i++) {
+        uint32_t p = s[i];
+        line[i] = p | (p << 16);
+      }
+      memcpy(line + w, line, (size_t)w * 4);
+    }
+    lcdQueue(b, (size_t)rows * 2 * w * 4);
+  }
+  return 1;
+}
+
+static void vidClose() {
+  lcdFlush();
+  if (vidF) vidF.close();
+  delete vidDec;
+  vidDec = nullptr;
+  free(vidJpg);
+  vidJpg = nullptr;
+  free(vidRow);
+  vidRow = nullptr;
+  lcdVideoOpen.store(false);
+  lcdFps10.store(0);
+}
+
+static bool vidOpen() {
+  File f = LittleFS.open(VID_PATH, "r");
+  if (!f) return false;
+  int w, h, sc, fps, fr;
+  uint32_t mx;
+  if (!xrvCheck(f, w, h, sc, fps, fr, mx, false)) {
+    f.close();
+    return false;
+  }
+  vidJpg = (uint8_t*)malloc(mx);
+  vidRow = (uint16_t*)malloc((size_t)w * 16 * 2);
+  vidDec = new (std::nothrow) JPEGDEC();
+  if (!vidJpg || !vidRow || !vidDec) {
+    f.close();
+    vidClose();
+    return false;
+  }
+  vidF = f;
+  vidF.seek(XRV_HDR);
+  vidW = w; vidH = h; vidScale = sc; vidFps = fps; vidFrames = fr; vidMax = mx;
+  vidIdx = 0;
+  vidSizeOk = false;
+  vidNext = esp_timer_get_time();
+  vidT0 = vidNext;
+  vidCount = 0;
+  lcdOrient(0);
+  lcdWindow(0, 0, LCD_W - 1, LCD_H - 1);
+  lcdVideoOpen.store(true);
+  return true;
+}
+
+static bool vidStep() {
+  if (vidIdx >= vidFrames) {   // vuelve a empezar
+    vidF.seek(XRV_HDR);
+    vidIdx = 0;
+  }
+  uint8_t lb[4];
+  if (vidF.read(lb, 4) != 4) return false;
+  uint32_t len = rd32(lb);
+  if (len < 16 || len > vidMax) return false;
+  if (vidF.read(vidJpg, len) != len) return false;
+  vidIdx++;
+  lcdCmd(0x2C, nullptr, 0);   // espera al fotograma anterior y vuelve al principio de la pantalla
+  if (!vidDec->openRAM(vidJpg, (int)len, vidDraw)) return false;
+  if (!vidSizeOk) {
+    if (vidDec->getWidth() != vidW || vidDec->getHeight() != vidH) {
+      vidDec->close();
+      return false;
+    }
+    vidSizeOk = true;
+  }
+  vidDec->setPixelType(RGB565_BIG_ENDIAN);
+  int ok = vidDec->decode(0, 0, 0);
+  vidDec->close();
+  return ok == 1;
+}
+
+static void lcdSaveMode(bool video) {
+  File f = LittleFS.open(MODE_PATH, "w");
+  if (f) {
+    f.print(video ? "video" : "imagen");
+    f.close();
+  }
+}
+
+static void lcdLoadMode() {
+  File f = LittleFS.open(MODE_PATH, "r");
+  if (!f) return;
+  String s = f.readString();
+  f.close();
+  lcdWantVideo.store(strcmp(s.c_str(), "video") == 0 && LittleFS.exists(VID_PATH));
+}
+
+// Para el video y espera a que se cierre su fichero (desde otra tarea)
+static void lcdStopVideoSync() {
+  lcdWantVideo.store(false);
+  lcdWake();
+  for (int i = 0; i < 300 && lcdVideoOpen.load(); i++) delay(5);
+}
+
+static void lcdSendStatus() {
+  static const char* names[] = {"logo", "imagen", "video", "osciloscopio", "ocupada"};
+  int w = 0, h = 0, sc = 0, fps = 0, fr = 0;
+  uint32_t mx = 0;
+  size_t vbytes = 0;
+  File f = LittleFS.open(VID_PATH, "r");
+  if (f) {
+    vbytes = f.size();
+    if (!xrvCheck(f, w, h, sc, fps, fr, mx, false)) fr = fps = sc = 0;
+    f.close();
+  }
+  long avail = (long)LittleFS.totalBytes() - (long)LittleFS.usedBytes() + (long)vbytes - 48L * 1024;
+  if (avail < 0) avail = 0;
+  int s = lcdShowing.load();
+  sendCtlQuiet('F', "%s|%d|%d|%d|%d|%ld|%d|%u", names[s < 0 || s > 4 ? 0 : s], LittleFS.exists(IMG_PATH) ? 1 : 0,
+               fr, fps, sc, avail, lcdFps10.load(), (unsigned)vbytes);
+}
+
+// ---- osciloscopio en la pantalla (horizontal, 320x172) ----
+static const int SC_W = 320, SC_H = 172;
+static const int SC_GX = 10, SC_GY = 11, SC_DX = 30, SC_DY = 20;   // rejilla de 10x8 cuadros de 30x20
+static const uint16_t SC_GREEN = 0x3FE2, SC_GLOW = 0x1401, SC_DOT = 0x4208, SC_DOTC = 0x7BEF,
+                      SC_EDGE = 0x52AA, SC_BAR = 0x1082, SC_TEXT = 0xCE79, SC_NEON = 0xB13F, SC_AMBER = 0xFD20;
+static int16_t scLo[SCOPE_MAXPINS][300], scHi[SCOPE_MAXPINS][300];
+
+#include "xrtbox_font5x7.h"
+
+static inline uint16_t scSw(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }   // RGB565 con el byte alto primero
+
+static void scText(uint16_t* buf, int s0, int rows, const ScText& t) {
+  uint16_t c = scSw(t.c);
+  int x = t.x;
+  for (const char* p = t.t; *p && x < SC_W; p++, x += 6) {
+    int ch = (unsigned char)*p;
+    if (ch < 32 || ch > 126) ch = '?';
+    const uint8_t* g = kFont5x7 + (ch - 32) * 5;
+    for (int col = 0; col < 5; col++) {
+      int px = x + col;
+      if (px < 0 || px >= SC_W) continue;
+      for (int r = 0; r < 7; r++) {
+        if (!(g[col] & (1 << r))) continue;
+        int py = t.y + r - s0;
+        if (py >= 0 && py < rows) buf[py * SC_W + px] = c;
+      }
+    }
+  }
+}
+
+static void scFmtHz(char* o, size_t n, float hz) {
+  if (hz <= 0) snprintf(o, n, "---");
+  else if (hz >= 1e6f) snprintf(o, n, "%.2f MHz", hz / 1e6f);
+  else if (hz >= 1e3f) snprintf(o, n, "%.2f kHz", hz / 1e3f);
+  else snprintf(o, n, "%.1f Hz", hz);
+}
+
+static void scFmtDiv(char* o, size_t n, uint32_t us) {
+  if (us >= 1000000) snprintf(o, n, "%g s/div", us / 1e6);
+  else if (us >= 1000) snprintf(o, n, "%g ms/div", us / 1e3);
+  else snprintf(o, n, "%u us/div", (unsigned)us);
+}
+
+static void scFmtVolt(char* o, size_t n, int mv) {
+  if (mv >= 1000) snprintf(o, n, "%g V/div", mv / 1000.0);
+  else snprintf(o, n, "%d mV/div", mv);
+}
+
+static void scAdd(ScText* tx, int& nt, int x, int y, uint16_t col, const char* t) {
+  if (nt >= 24) return;
+  tx[nt].x = x;
+  tx[nt].y = y;
+  tx[nt].c = col;
+  snprintf(tx[nt].t, sizeof tx[nt].t, "%s", t);
+  nt++;
+}
+
+static void lcdDrawScope() {
+  LcdScopeCfg c;
+  portENTER_CRITICAL(&lcdScopeMux);
+  c = lcdScopeCfg;
+  portEXIT_CRITICAL(&lcdScopeMux);
+  int np = scopeNp, n = scopeN;
+  // canales que se ven: uno (el elegido) o todos, cada uno en su franja
+  int show[SCOPE_MAXPINS], ns = 0;
+  for (int k = 0; k < np; k++)
+    if (scopePins[k] == c.chan) show[ns++] = k;
+  if (ns == 0)
+    for (int k = 0; k < np; k++) show[ns++] = k;
+  const int gh = 8 * SC_DY;
+  int bandH = ns > 0 ? gh / ns : gh;
+  float vdiv = c.mvDiv / 1000.0f;
+  for (int s = 0; s < ns; s++) {
+    int k = show[s];
+    int top = SC_GY + s * bandH;
+    float pxDiv = bandH / 8.0f;
+    float base = top + bandH - pxDiv;   // 0 V una division por encima del borde de abajo
+    float pxV = pxDiv / vdiv;
+    const uint8_t* d = scopeData + k * n;
+    int prevY = 0;
+    for (int x = 0; x < 300; x++) {
+      int i = n > 1 ? (int)((long)x * (n - 1) / 299) : 0;
+      int j = n > 1 ? (int)((long)(x + 1) * (n - 1) / 299) : 0;
+      if (j >= n) j = n - 1;
+      int lo = 255, hi = 0;
+      for (int q = i; q <= j; q++) {
+        if (d[q] < lo) lo = d[q];
+        if (d[q] > hi) hi = d[q];
+      }
+      int y1 = (int)lroundf(base - hi * 3.3f / 255.0f * pxV);
+      int y2 = (int)lroundf(base - lo * 3.3f / 255.0f * pxV);
+      if (x > 0) {   // une con la columna anterior
+        if (prevY < y1) y1 = prevY;
+        if (prevY > y2) y2 = prevY;
+      }
+      prevY = (int)lroundf(base - d[j] * 3.3f / 255.0f * pxV);
+      if (y1 < top) y1 = top;
+      if (y2 > top + bandH - 1) y2 = top + bandH - 1;
+      if (y1 > top + bandH - 1) y1 = top + bandH - 1;
+      if (y2 < top) y2 = top;
+      scLo[s][x] = (int16_t)y1;
+      scHi[s][x] = (int16_t)y2;
+    }
+  }
+  // textos
+  static ScText tx[24];
+  int nt = 0;
+#define add(X, Y, COL, T) scAdd(tx, nt, X, Y, COL, T)
+  char a[48], b2[24];
+  add(2, 2, SC_NEON, "OSC");
+  scFmtDiv(a, sizeof a, c.divUs);
+  add(28, 2, SC_TEXT, a);
+  scFmtVolt(a, sizeof a, c.mvDiv);
+  add(112, 2, SC_TEXT, a);
+  if (scopeTrigPin >= 0) {
+    snprintf(a, sizeof a, "Disparo GPIO%d", scopeTrigPin);
+    add(184, 2, SC_TEXT, a);
+  }
+  if (!c.run) add(SC_W - 2 - 5 * 6, 2, SC_AMBER, "PAUSA");
+  else if (scopeTrigPin >= 0 && !scopeTrigOk) add(SC_W - 2 - 3 * 6, 2, SC_AMBER, "T?");
+  if (ns == 0) {
+    add(70, 70, SC_TEXT, "Sin pines activos");
+    add(34, 86, SC_TEXT, "Carga un programa con salidas");
+  }
+  for (int s = 0; s < ns; s++) {
+    int k = show[s];
+    scFmtHz(b2, sizeof b2, scopeMeas[k].hz);
+    if (ns == 1) {
+      if (scopeSrc[k] >= 0) snprintf(a, sizeof a, "GPIO%d  %s  %.2f Vpp", scopePins[k], b2, scopeMeas[k].vppmV / 1000.0f);
+      else snprintf(a, sizeof a, "GPIO%d  %s  %.1f %%", scopePins[k], b2, scopeMeas[k].duty);
+      add(SC_GX + 3, SC_GY + gh - 10, SC_GREEN, a);
+    } else {
+      snprintf(a, sizeof a, "%d %s %.0f%%", scopePins[k], b2, scopeMeas[k].duty);
+      add(SC_GX + 3, SC_GY + s * bandH + 2, SC_GREEN, a);
+    }
+  }
+#undef add
+  // dibujo por franjas de 17 lineas (cada una sale por DMA mientras se prepara la siguiente)
+  lcdOrient(1);
+  lcdWindow(0, 0, SC_W - 1, SC_H - 1);
+  const uint16_t bgBar = scSw(SC_BAR), cDot = scSw(SC_DOT), cDotC = scSw(SC_DOTC), cEdge = scSw(SC_EDGE),
+                 cG = scSw(SC_GREEN), cGlow = scSw(SC_GLOW);
+  const int band = (int)(LCD_BUFSZ / (SC_W * 2));
+  for (int s0 = 0; s0 < SC_H; s0 += band) {
+    int rows = SC_H - s0 < band ? SC_H - s0 : band;
+    uint16_t* buf = (uint16_t*)lcdNextBuf();
+    for (int r = 0; r < rows; r++) {
+      int y = s0 + r;
+      uint16_t* row = buf + r * SC_W;
+      uint16_t bg = y < SC_GY ? bgBar : 0;
+      for (int x = 0; x < SC_W; x++) row[x] = bg;
+      if (y < SC_GY) continue;
+      int gy = y - SC_GY;
+      // lineas horizontales: bordes, franjas y divisiones
+      bool edgeRow = gy == 0 || gy == gh;
+      bool divRow = false, centerRow = false;
+      if (ns <= 1) {
+        divRow = gy % SC_DY == 0;
+        centerRow = gy == 4 * SC_DY;
+      } else {
+        for (int s = 1; s < ns; s++)
+          if (gy == s * bandH) edgeRow = true;
+        int in = gy % bandH;
+        divRow = in == bandH - bandH / 8;   // 0 V de cada franja
+      }
+      if (edgeRow) {
+        for (int x = SC_GX; x <= SC_GX + 300; x++) row[x] = cEdge;
+      } else if (divRow || centerRow) {
+        for (int x = SC_GX; x <= SC_GX + 300; x += 3) row[x] = centerRow ? cDotC : cDot;
+      }
+      // lineas verticales
+      for (int i = 0; i <= 10; i++) {
+        int x = SC_GX + i * SC_DX;
+        if (i == 0 || i == 10) row[x] = cEdge;
+        else if (gy % 3 == 0) row[x] = i == 5 ? cDotC : cDot;
+      }
+      // marcas en los ejes centrales
+      if (ns <= 1 && (gy >= 4 * SC_DY - 2 && gy <= 4 * SC_DY + 2))
+        for (int x = SC_GX; x <= SC_GX + 300; x += 6) row[x] = cDotC;
+      // trazas (con un poco de brillo alrededor, como el fosforo)
+      for (int s = 0; s < ns; s++) {
+        const int16_t* lo = scLo[s];
+        const int16_t* hi = scHi[s];
+        for (int x = 0; x < 300; x++) {
+          int px = SC_GX + x;
+          if (y >= lo[x] && y <= hi[x]) row[px] = cG;
+          else if ((y == lo[x] - 1 || y == hi[x] + 1) && row[px] != cG) row[px] = cGlow;
+        }
+      }
+    }
+    for (int t = 0; t < nt; t++)
+      if (tx[t].y + 7 > s0 && tx[t].y < s0 + rows) scText(buf, s0, rows, tx[t]);
+    lcdQueue((uint8_t*)buf, (size_t)rows * SC_W * 2);
+  }
+}
+
+// ---- la tarea de la pantalla ----
+static void lcdTask(void*) {
+  lcdLoadMode();
+  lcdRedraw.store(true);
+  uint32_t scFrames = 0, scT0 = millis(), stT = millis();
+  for (;;) {
+    if (lcdStatusReq.exchange(false)) lcdSendStatus();
+    // 1) un programa usa el SPI: se suelta todo
+    if (lcdProgSpi.load()) {
+      if (lcdVideoOpen.load()) vidClose();
+      lcdBusFree();
+      lcdSetShowing(4);
+      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
+      continue;
+    }
+    // 2) osciloscopio en la pantalla
+    if (lcdScopeOn.load()) {
+      if (lcdVideoOpen.load()) vidClose();
+      if (!lcdStart()) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+        continue;
+      }
+      lcdSetShowing(3);
+      bool fr = lcdScopeFrame.load();
+      if (fr || lcdScopeRedraw.exchange(false)) {
+        lcdDrawScope();
+        lcdLight();
+        if (fr) {
+          lcdScopeFrame.store(false);
+          scFrames++;
+        }
+        uint32_t now = millis();
+        if (now - scT0 >= 2000) {
+          lcdFps10.store((int)(scFrames * 10000UL / (now - scT0)));
+          scFrames = 0;
+          scT0 = now;
+        }
+      } else {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(50));
+      }
+      lcdRedraw.store(true);   // al salir se vuelve a dibujar lo que habia
+      continue;
+    }
+    // 3) video
+    if (lcdWantVideo.load()) {
+      if (!lcdVideoOpen.load()) {
+        if (!lcdStart()) {
+          ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100));
+          continue;
+        }
+        if (!vidOpen()) {
+          lcdWantVideo.store(false);
+          lcdRedraw.store(true);
+          sendCtl('Z', "0|No se pudo abrir el video guardado en la placa");
+          continue;
+        }
+        lcdSetShowing(2);
+        lcdStatusReq.store(true);
+      }
+      int64_t now = esp_timer_get_time();
+      if (now < vidNext) {
+        uint32_t ms = (uint32_t)((vidNext - now) / 1000);
+        if (ms > 0) {
+          ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms));
+          continue;
+        }
+      }
+      if (!vidStep()) {
+        vidClose();
+        lcdWantVideo.store(false);
+        lcdRedraw.store(true);
+        sendCtl('Z', "0|El video de la placa esta danado: vuelve a enviarlo");
+        continue;
+      }
+      lcdLight();
+      int64_t period = 1000000LL / vidFps;
+      vidNext += period;
+      if (now - vidNext > period) {   // no da abasto: sin acumular retraso, y deja respirar al resto
+        vidNext = now;
+        vTaskDelay(1);
+      }
+      vidCount++;
+      int64_t el = esp_timer_get_time() - vidT0;
+      if (el >= 2000000) {
+        lcdFps10.store((int)(vidCount * 10000000LL / el));
+        vidCount = 0;
+        vidT0 = esp_timer_get_time();
+      }
+      if (millis() - stT > 3000) {   // la app muestra los fps reales
+        stT = millis();
+        lcdSendStatus();
+      }
+      continue;
+    }
+    if (lcdVideoOpen.load()) {
+      vidClose();
+      lcdRedraw.store(true);
+    }
+    lcdFps10.store(0);
+    // 4) imagen o logo
+    if (lcdRedraw.exchange(false)) {
+      if (lcdStart()) {
+        bool img = lcdDrawImage();
+        if (!img) lcdDrawLogo();
+        lcdLight();
+        lcdSetShowing(img ? 1 : 0);
+        lcdStatusReq.store(true);
+        lcdIdleSince = millis();
+      } else {
+        lcdRedraw.store(true);
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
+        continue;
+      }
+    }
+    // sin nada que hacer: se suelta el bus y la memoria de los buffers
+    if ((lcdBusUp.load() || lcdBuf[0]) && millis() - lcdIdleSince > 3000) {
+      lcdBusFree();
+      lcdBufsFree();
+    }
+    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
+  }
+}
+
+// ---- ordenes de la app ----
+static void lcdControl(const char* p, size_t len, int dest) {
+  std::string s(p, len);
+  if (s.empty()) return;
+  if (s[0] == 's') {
+    unsigned long div = 1000;
+    int trig = -1, chan = -1, mv = 1000, run = 1;
+    sscanf(s.c_str() + 1, "%lu|%d|%d|%d|%d", &div, &trig, &chan, &mv, &run);
+    if (div < 10) div = 10;
+    if (div > 2000000) div = 2000000;
+    if (mv < 10) mv = 10;
+    if (mv > 20000) mv = 20000;
+    portENTER_CRITICAL(&lcdScopeMux);
+    lcdScopeCfg.divUs = (uint32_t)div;
+    lcdScopeCfg.trig = trig;
+    lcdScopeCfg.chan = chan;
+    lcdScopeCfg.mvDiv = mv;
+    lcdScopeCfg.run = run != 0;
+    lcdScopeCfg.dest = dest;
+    portEXIT_CRITICAL(&lcdScopeMux);
+    bool was = lcdScopeOn.exchange(true);
+    if (scopeBusy.load()) scopeAbort.store(true);
+    lcdScopeRedraw.store(true);
+    if (scopeTaskH) xTaskNotifyGive(scopeTaskH);
+    if (!was) lcdStatusReq.store(true);
+  } else if (s == "x") {
+    if (lcdScopeOn.exchange(false)) {
+      if (scopeBusy.load()) scopeAbort.store(true);
+      lcdRedraw.store(true);
+      lcdStatusReq.store(true);
+    }
+  } else if (s == "v1") {
+    if (!LittleFS.exists(VID_PATH)) {
+      sendCtl('Z', "0|No hay ningun video en la placa");
+      return;
+    }
+    lcdWantVideo.store(true);
+    lcdSaveMode(true);
+    sendCtl('K', "Reproduciendo el video en la pantalla de la placa");
+  } else if (s == "v0") {
+    lcdWantVideo.store(false);
+    lcdSaveMode(false);
+    lcdRedraw.store(true);
+    sendCtl('K', "Video parado");
+  } else if (s == "vd") {
+    lcdStopVideoSync();
+    LittleFS.remove(VID_PATH);
+    lcdSaveMode(false);
+    lcdRedraw.store(true);
+    lcdStatusReq.store(true);
+    sendCtl('K', "Video borrado de la placa");
+  } else if (s == "id") {
+    LittleFS.remove(IMG_PATH);
+    lcdRedraw.store(true);
+    lcdStatusReq.store(true);
+    sendCtl('K', "Imagen borrada de la placa");
+  } else if (s == "i") {
+    lcdStatusReq.store(true);
+  }
+  lcdWake();
+}
+
+// ---- subida de la imagen ----
+static File imgFile;
+static bool imgActive = false;
+static size_t imgExpected = 0, imgGot = 0;
+static uint32_t imgCrc = 0, imgCrcWant = 0;
 
 static void imgFail(const char* why) {
   if (imgFile) imgFile.close();
@@ -2361,8 +3280,76 @@ static void imgEnd() {
   if (~imgCrc != imgCrcWant) { imgFail("la imagen llego danada (CRC)"); return; }
   LittleFS.remove(IMG_PATH);
   if (!LittleFS.rename(IMG_TMP, IMG_PATH)) { imgFail("no se pudo guardar la imagen"); return; }
+  lcdWantVideo.store(false);   // se ve la foto nueva
+  lcdSaveMode(false);
   lcdRedraw.store(true);
+  lcdWake();
   sendCtl('Y', "1|Imagen guardada en la placa (%u bytes)", (unsigned)imgGot);
+}
+
+// ---- subida del video ----
+static File vupFile;
+static bool vupActive = false;
+static size_t vupExpected = 0, vupGot = 0;
+static uint32_t vupCrc = 0, vupCrcWant = 0;
+
+static void vupFail(const char* why) {
+  if (vupFile) vupFile.close();
+  vupActive = false;
+  LittleFS.remove(VID_TMP);
+  sendCtl('Z', "0|%s", why);
+}
+
+static void vupBegin(const char* p, size_t len) {
+  std::string h(p, len);
+  unsigned long bytes = 0, crc = 0;
+  if (vupFile) vupFile.close();
+  vupActive = false;
+  if (sscanf(h.c_str(), "%lu|%lx", &bytes, &crc) != 2) { vupFail("cabecera de video no valida"); return; }
+  lcdStopVideoSync();   // libera el fichero del video anterior
+  LittleFS.remove(VID_TMP);
+  LittleFS.remove(VID_PATH);
+  long avail = (long)LittleFS.totalBytes() - (long)LittleFS.usedBytes() - 32L * 1024;
+  if (bytes < XRV_HDR + 20 || (long)bytes > avail) {
+    char m[96];
+    snprintf(m, sizeof m, "el video no cabe: %lu KB y hay %ld KB libres", bytes / 1024, avail > 0 ? avail / 1024 : 0L);
+    vupFail(m);
+    return;
+  }
+  vupFile = LittleFS.open(VID_TMP, "w");
+  if (!vupFile) { vupFail("no se pudo guardar el video en la memoria"); return; }
+  vupExpected = bytes;
+  vupGot = 0;
+  vupCrc = 0xFFFFFFFFu;
+  vupCrcWant = (uint32_t)crc;
+  vupActive = true;
+}
+
+static void vupData(const char* p, size_t len) {
+  if (!vupActive) return;
+  if (vupGot + len > vupExpected) { vupFail("llegaron mas datos de los esperados"); return; }
+  if (vupFile.write((const uint8_t*)p, len) != len) { vupFail("la memoria esta llena"); return; }
+  vupCrc = crc32Update(vupCrc, (const uint8_t*)p, len);
+  vupGot += len;
+}
+
+static void vupEnd() {
+  if (!vupActive) { sendCtl('Z', "0|fin de video sin inicio"); return; }
+  vupFile.close();
+  vupActive = false;
+  if (vupGot != vupExpected) { vupFail("el video llego incompleto"); return; }
+  if (~vupCrc != vupCrcWant) { vupFail("el video llego danado (CRC)"); return; }
+  File f = LittleFS.open(VID_TMP, "r");
+  int w = 0, h = 0, sc = 0, fps = 0, fr = 0;
+  uint32_t mx = 0;
+  bool ok = f && xrvCheck(f, w, h, sc, fps, fr, mx, true);
+  if (f) f.close();
+  if (!ok) { vupFail("el fichero de video no es valido"); return; }
+  if (!LittleFS.rename(VID_TMP, VID_PATH)) { vupFail("no se pudo guardar el video"); return; }
+  lcdSaveMode(true);
+  lcdWantVideo.store(true);
+  lcdWake();
+  sendCtl('Z', "1|Video guardado: %d fotogramas a %d fps (%u KB)", fr, fps, (unsigned)(vupGot / 1024));
 }
 #endif
 
@@ -2447,9 +3434,14 @@ static void handleIncoming(const uint8_t* d, size_t n, RxState& rx) {
     case 'G': imgBegin(p, len); return;   // imagen para la pantalla
     case 'H': imgData(p, len); return;
     case 'J': imgEnd(); return;
+    case 'V': vupBegin(p, len); return;   // video para la pantalla
+    case 'U': vupData(p, len); return;
+    case 'N': vupEnd(); return;
+    case 'C': lcdControl(p, len, &rx == &usbRx ? 1 : 2); return;   // control de la pantalla
 #else
     case 'G': sendCtl('Y', "0|esta placa no tiene pantalla"); return;
-    case 'H': case 'J': return;
+    case 'V': sendCtl('Z', "0|esta placa no tiene pantalla"); return;
+    case 'H': case 'J': case 'U': case 'N': case 'C': return;
 #endif
     default: return;
   }
@@ -2649,12 +3641,6 @@ static void commTask(void*) {
       scopeSend();
       scopeReady.store(false);
     }
-#if XRT_LCD
-    if (lcdRedraw.load() && !hal.spiUsed) {   // la pantalla comparte el SPI con los programas
-      lcdRedraw.store(false);
-      lcdShow();
-    }
-#endif
     CtlMsg m;
     while (xQueueReceive(ctlQueue, &m, 0) == pdTRUE) {
       size_t n = strlen(m.text);
@@ -2872,14 +3858,17 @@ void setup() {
   Serial.println("[X-RTbox] ==== X-RTbox ESP32 ====");
   Serial.printf("[X-RTbox] Firmware %s (%s)\n", XRTBOX_FW_VERSION, XRTBOX_BOARD);
   if (!LittleFS.begin(true)) Serial.println("[X-RTbox] Aviso: no se pudo montar LittleFS (no se guardaran programas)");
-#if XRT_LCD
-  lcdShow();   // la imagen guardada, o el logo
-#endif
 
   ctlQueue = xQueueCreate(12, sizeof(CtlMsg));
   setupBle();
   xTaskCreatePinnedToCore(commTask, "xrtbox_comm", 6144, nullptr, 2, nullptr, 0);
-  xTaskCreatePinnedToCore(scopeTask, "xrtbox_scope", 4096, nullptr, 1, &scopeTaskH, 0);
+  xTaskCreatePinnedToCore(scopeTask, "xrtbox_scope", 6144, nullptr, 1, &scopeTaskH, 0);
+#if XRT_LCD
+  // la pantalla (imagen, video u osciloscopio) la maneja su propia tarea
+  lcdBusSem = xSemaphoreCreateBinary();
+  xSemaphoreGive(lcdBusSem);
+  xTaskCreatePinnedToCore(lcdTask, "xrtbox_lcd", 8192, nullptr, 1, &lcdTaskH, 0);
+#endif
   Serial.printf("[X-RTbox] Memoria libre: %u bytes\n", (unsigned)ESP.getFreeHeap());
   if (xTaskCreatePinnedToCore(vmTask, "xrtbox_vm", VM_STACK, safeBoot ? (void*)1 : nullptr, 1, nullptr,
                               ARDUINO_RUNNING_CORE) != pdPASS) {
