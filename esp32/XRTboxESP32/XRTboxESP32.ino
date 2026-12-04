@@ -218,6 +218,7 @@ static RxState bleRx, usbRx;
 
 // Peticion de captura del osciloscopio (aqui arriba por los prototipos que genera Arduino)
 struct ScopeReq { uint32_t divUs; int n; int trig; int dest; };
+static const size_t USB_RX_BUF = 4096;   // buffer de recepcion por USB (por defecto el core usa 256)
 #if XRT_LCD
 // osciloscopio dibujado en la pantalla de la placa (lo controla el movil)
 struct LcdScopeCfg { uint32_t divUs; int trig; int chan; int mvDiv; bool run; int dest; };
@@ -295,7 +296,9 @@ static void sendState() {
   char n[48];
   getProgName(n, sizeof n);
   int st = progState.load();
-  sendCtl('T', "%s|%s|%u|%s|%s", names[st < 0 || st > 4 ? 0 : st], n, (unsigned)ESP.getFreeHeap(), XRTBOX_FW_VERSION, XRTBOX_BOARD);
+  // el ultimo campo es el buffer de recepcion por USB: con uno grande la app manda trozos mas grandes (foto y video)
+  sendCtl('T', "%s|%s|%u|%s|%s|%u", names[st < 0 || st > 4 ? 0 : st], n, (unsigned)ESP.getFreeHeap(), XRTBOX_FW_VERSION, XRTBOX_BOARD,
+          (unsigned)USB_RX_BUF);
 }
 
 // ---------------------------------------------------------------------
@@ -3847,6 +3850,9 @@ static void vmTask(void* arg) {
 //  setup / loop
 // ---------------------------------------------------------------------
 void setup() {
+  // El USB de los C3/C6/S3 guarda solo 256 bytes por defecto y lo que no cabe se pierde:
+  // con 4 KB caben varias tramas de la foto o del video aunque la tarea de comunicacion este ocupada.
+  Serial.setRxBufferSize(USB_RX_BUF);
   Serial.begin(115200);
   delay(300);
   pinMode(SAFE_BOOT_PIN, INPUT_PULLUP);

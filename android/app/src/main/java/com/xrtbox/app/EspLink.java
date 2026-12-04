@@ -653,6 +653,7 @@ public class EspLink {
         remoteState = "NONE";
         remoteProgram = "";
         remoteFw = null;
+        remoteUsbRx = 0;
         remoteBoard = "";
         screenStatus = null;
         fwWarned = false;
@@ -726,6 +727,7 @@ public class EspLink {
         remoteState = "NONE";
         remoteProgram = "";
         remoteFw = null;
+        remoteUsbRx = 0;
         remoteBoard = "";
         screenStatus = null;
         fwWarned = false;
@@ -1237,6 +1239,7 @@ public class EspLink {
         remoteState = "NONE";
         remoteProgram = "";
         remoteFw = null;
+        remoteUsbRx = 0;
         remoteBoard = "";
         screenStatus = null;
         fwWarned = false;
@@ -1349,8 +1352,9 @@ public class EspLink {
             remoteState = "NONE";
             remoteProgram = "";
             remoteFw = null;
+            remoteUsbRx = 0;
             remoteBoard = "";
-        screenStatus = null;
+            screenStatus = null;
             fwWarned = false;
         }
     }
@@ -1410,7 +1414,7 @@ public class EspLink {
         CRC32 crc = new CRC32();
         crc.update(rgb565);
         queue.add(("G" + rgb565.length + "|" + Long.toHexString(crc.getValue()) + "|" + w + "|" + h).getBytes(StandardCharsets.UTF_8));
-        int chunk = transport == TRANSPORT_USB ? USB_CHUNK : Math.max(19, Math.min(mtu - 4, 500));
+        int chunk = bulkChunk();
         int frames = 1;
         for (int off = 0; off < rgb565.length; off += chunk) {
             int n = Math.min(chunk, rgb565.length - off);
@@ -1448,7 +1452,15 @@ public class EspLink {
     // ------------------------------------------------------------------
     //  Video y control de la pantalla de la placa
     // ------------------------------------------------------------------
-    private static final int VIDEO_USB_CHUNK = 600;
+    // Por USB, trozos de 600 bytes (tramas de ~800) solo si la placa tiene buffer de recepcion grande;
+    // el USB de los C3/C6 guarda solo 256 bytes por defecto y lo que no cabe se pierde.
+    private static final int BIG_USB_CHUNK = 600;
+    private int remoteUsbRx = 0;
+
+    private int bulkChunk() {
+        if (transport != TRANSPORT_USB) return Math.max(19, Math.min(mtu - 4, 500));
+        return remoteUsbRx >= 2048 ? BIG_USB_CHUNK : USB_CHUNK;
+    }
 
     public boolean isVideoSending() {
         return videoSending;
@@ -1479,7 +1491,7 @@ public class EspLink {
         CRC32 crc = new CRC32();
         crc.update(xrv);
         queue.add(("V" + xrv.length + "|" + Long.toHexString(crc.getValue())).getBytes(StandardCharsets.UTF_8));
-        int chunk = transport == TRANSPORT_USB ? VIDEO_USB_CHUNK : Math.max(19, Math.min(mtu - 4, 500));
+        int chunk = bulkChunk();
         int frames = 1;
         for (int off = 0; off < xrv.length; off += chunk) {
             int n = Math.min(chunk, xrv.length - off);
@@ -1867,6 +1879,11 @@ public class EspLink {
                 }
                 remoteFw = p.length > 3 ? p[3].trim() : "";
                 remoteBoard = p.length > 4 ? p[4].trim() : "";
+                try {
+                    remoteUsbRx = p.length > 5 ? Integer.parseInt(p[5].trim()) : 0;
+                } catch (NumberFormatException e) {
+                    remoteUsbRx = 0;
+                }
                 if (commandPending) {
                     commandPending = false;
                     main.removeCallbacks(commandTimeout);
