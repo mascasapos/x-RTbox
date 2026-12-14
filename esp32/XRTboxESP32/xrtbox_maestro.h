@@ -173,6 +173,20 @@ static void mScanDir(fs::FS& fsys, const char* dir, std::vector<std::string>& ou
   }
 }
 
+// La lista que se ve (y de la que se carga) es de un sitio: la memoria interna o la tarjeta SD
+enum { SRC_MEM = 0, SRC_SD = 1 };
+static int mSrc = SRC_MEM;
+static fs::FS& mSrcFs(int src) { return src == SRC_SD ? (fs::FS&)SD : (fs::FS&)LittleFS; }
+static void mScanSrc(int src, std::vector<std::string>& v) {
+  if (src == SRC_SD) {
+    if (!sdMounted.load()) return;
+    mScanDir(SD, LIB_DIR, v);
+    mScanDir(SD, "/", v);
+  } else {
+    mScanDir(LittleFS, LIB_DIR_INT, v);   // en la raiz de la memoria esta el programa guardado: no se lista
+  }
+}
+
 static void mScanLib(std::vector<std::string>& v) {
   if (sdMounted.load()) {
     mScanDir(SD, LIB_DIR, v);
@@ -182,9 +196,10 @@ static void mScanLib(std::vector<std::string>& v) {
   }
 }
 
-static void mScanSd() {
+static void mScanSd() {   // la lista del sitio elegido
   mProgs.clear();
-  mScanLib(mProgs);
+  if (mSrc == SRC_SD && !sdMounted.load()) mSrc = SRC_MEM;
+  mScanSrc(mSrc, mProgs);
   std::sort(mProgs.begin(), mProgs.end(), [](const std::string& a, const std::string& b) {
     return strcasecmp(mBaseName(a).c_str(), mBaseName(b).c_str()) < 0;
   });
@@ -631,16 +646,21 @@ static void mOpenTarget() {
 // =====================================================================
 //  Interfaz (vertical 240x320)
 // =====================================================================
-enum { SCR_HOME = 0, SCR_TARGET, SCR_CONSOLE, SCR_MENU, SCR_CAL };
+enum { SCR_HOME = 0, SCR_TARGET, SCR_CONSOLE, SCR_MENU, SCR_CAL, SCR_SOURCE, SCR_PICK };
 enum {
   ACT_NONE = 0, ACT_UP, ACT_DOWN, ACT_TARGET, ACT_LOAD, ACT_STOP, ACT_MENU, ACT_BACK, ACT_SCAN, ACT_CLEAR,
   ACT_PHOTO, ACT_VIDEO, ACT_RESCAN, ACT_CAL, ACT_FLIP, ACT_INVERT, ACT_RUN, ACT_CONSOLE,
+  ACT_SRC_MEM, ACT_SRC_SD, ACT_PICK_LOAD,
   ACT_ROW0 = 100,   // fila de una lista (ACT_ROW0 + i)
   ACT_TGT_CABLE = 200, ACT_TGT_LOCAL, ACT_TGT_BLE0
 };
 static int mScr = SCR_HOME;
 static int mSel = 0, mTop = 0;
-static const int LIST_ROWS = 6;
+static const int LIST_ROWS = 6, PICK_ROWS = 8;   // filas de la lista en la pantalla principal y en la de elegir
+static int mListRows() { return mScr == SCR_PICK ? PICK_ROWS : LIST_ROWS; }
+// lo que se ve en CARGAR DESDE (se mira al entrar: preguntar el libre de una SD grande puede tardar)
+static uint32_t mFreeMemKb = 0, mFreeSdMb = 0;
+static int mCountMem = 0, mCountSd = 0;
 static int mCalStep = 0;
 static int mCalRaw[3][2];
 static UiEl mEls[UI_MAX];
@@ -692,7 +712,7 @@ static void uiTitle(const char* t) {
 
 static void mTargetName(char* o, size_t n) {
   if (mTarget == MT_LOCAL) snprintf(o, n, "este maestro");
-  else if (mTarget == MT_CABLE) snprintf(o, n, "cable (IO27 TX, IO35 RX)");
+  else if (mTarget == MT_CABLE) snprintf(o, n, "por cable");
   else snprintf(o, n, "BT %s", mBleName.length() ? mBleName.c_str() : mBleAddr.c_str());
 }
 
@@ -732,6 +752,81 @@ static void mStateLine(char* o, size_t n, uint16_t& col) {
   else { snprintf(o, n, mTarget == MT_LOCAL ? "LISTO" : "SIN PROGRAMA"); col = MC_WHITE; }
 }
 
+// Lista de programas (del sitio mSrc) a partir de y0, con 'rows' filas; arriba a la derecha, sitio y posicion
+static void mDrawList(int y0, int rows) {
+  char b[48];
+  if (mProgs.empty()) {
+    if (mSrc == SRC_SD) {
+      uiTxt(10, y0 + 10, 2, MC_GRAY, "SD sin programas");
+      uiTxt(10, y0 + 36, 1, MC_GRAY, "Copialos desde la app (MAESTRO /");
+      uiTxt(10, y0 + 48, 1, MC_GRAY, "ESCLAVO) o pon archivos .ino o .cpp");
+      uiTxt(10, y0 + 60, 1, MC_GRAY, "en la carpeta /xrtbox/programas.");
+    } else {
+      uiTxt(10, y0 + 10, 2, MC_GRAY, "Sin programas");
+      uiTxt(10, y0 + 36, 1, MC_GRAY, "en la memoria interna (caben mas");
+      uiTxt(10, y0 + 48, 1, MC_GRAY, "de 100). Copialos desde la app:");
+      uiTxt(10, y0 + 60, 1, MC_GRAY, "MAESTRO / ESCLAVO > COPIAR MIS");
+      uiTxt(10, y0 + 72, 1, MC_GRAY, "PROGRAMAS AL MAESTRO.");
+    }
+    snprintf(b, sizeof b, "%s 0", mSrc == SRC_SD ? "SD" : "MEM");
+  } else {
+    if (mSel >= (int)mProgs.size()) mSel = (int)mProgs.size() - 1;
+    if (mSel < 0) mSel = 0;
+    if (mSel < mTop) mTop = mSel;
+    if (mSel >= mTop + rows) mTop = mSel - rows + 1;
+    for (int i = 0; i < rows && mTop + i < (int)mProgs.size(); i++) {
+      int k = mTop + i, y = y0 + i * 24;
+      std::string nm = mBaseName(mProgs[k]);
+      size_t dot = nm.rfind('.');
+      if (dot != std::string::npos) nm.resize(dot);
+      if (nm.size() > 18) nm.resize(18);
+      if (k == mSel) {
+        uiAdd(UI_FILL, 2, y, LCD_W - 4, 23, MC_SEL, 0, 0, nullptr, 0);
+        uiAdd(UI_BOX, 2, y, LCD_W - 4, 23, MC_NEON, 0, 0, nullptr, 0);
+      }
+      uiAdd(UI_HIT, 2, y, LCD_W - 4, 23, 0, 0, 0, nullptr, (uint8_t)(ACT_ROW0 + i));   // tocar la fila la elige
+      uiTxt(8, y + 5, 2, k == mSel ? MC_WHITE : 0xC618, nm.c_str());
+    }
+    snprintf(b, sizeof b, "%s %d/%d", mSrc == SRC_SD ? "SD" : "MEM", mSel + 1, (int)mProgs.size());
+  }
+  if (y0 == 64) uiTxt(LCD_W - 6 - (int)strlen(b) * 6, 32, 1, MC_GRAY, b);
+  else {   // en el titulo ya pone el sitio: solo la posicion
+    const char* pos = strchr(b, ' ');
+    pos = pos ? pos + 1 : b;
+    uiTxt(LCD_W - 34 - (int)strlen(pos) * 6, 10, 1, MC_GRAY, pos);
+  }
+}
+
+// Libre y programas de cada sitio, para CARGAR DESDE
+static void mMeasureSources() {
+  mAlive("mirando la memoria y la SD");
+  size_t tot = LittleFS.totalBytes(), used = LittleFS.usedBytes();
+  mFreeMemKb = (uint32_t)((tot > used ? tot - used : 0) / 1024);
+  std::vector<std::string> v;
+  mScanSrc(SRC_MEM, v);
+  mCountMem = (int)v.size();
+  v.clear();
+  if (sdMounted.load()) {
+    uint64_t st = SD.totalBytes(), su = SD.usedBytes();
+    mFreeSdMb = (uint32_t)((st > su ? st - su : 0) / (1024 * 1024));
+    mScanSrc(SRC_SD, v);
+    mCountSd = (int)v.size();
+  } else {
+    mFreeSdMb = 0;
+    mCountSd = 0;
+  }
+}
+
+// Un boton grande de CARGAR DESDE: nombre a la izquierda, libre a la derecha y cuantos programas tiene
+static void mSourceButton(int y, const char* l1, const char* l2, const char* freeTxt, const char* sub, uint8_t act) {
+  uiBtn(4, y, LCD_W - 8, 84, "", act);
+  uiTxt(16, y + 14, 2, MC_NEON, l1);
+  uiTxt(16, y + 36, 2, MC_NEON, l2);
+  uiTxt(LCD_W - 16 - uiTextW(freeTxt, 2), y + 14, 2, MC_GREEN, freeTxt);
+  if (strcmp(freeTxt, "NO HAY")) uiTxt(LCD_W - 16 - uiTextW("libres", 1), y + 36, 1, MC_GRAY, "libres");
+  uiTxt(16, y + 62, 1, MC_GRAY, sub);
+}
+
 static void mBuild() {
   mElN = 0;
   char b[48];
@@ -746,39 +841,8 @@ static void mBuild() {
       mStateLine(b, sizeof b, col);
       if (strlen(b) > 19) b[19] = 0;
       uiTxt(6, 44, 2, col, b);
-      // lista de programas de la SD
-      int y0 = 64;
-      if (mProgs.empty() && !sdMounted.load()) {
-        uiTxt(10, y0 + 10, 2, MC_GRAY, "Sin programas");
-        uiTxt(10, y0 + 36, 1, MC_GRAY, "Sin tarjeta SD se guardan en la");
-        uiTxt(10, y0 + 48, 1, MC_GRAY, "memoria interna (caben mas de 100).");
-        uiTxt(10, y0 + 60, 1, MC_GRAY, "Copialos desde la app: MAESTRO /");
-        uiTxt(10, y0 + 72, 1, MC_GRAY, "ESCLAVO > COPIAR MIS PROGRAMAS.");
-      } else if (mProgs.empty()) {
-        uiTxt(10, y0 + 10, 2, MC_GRAY, "SD sin programas");
-        uiTxt(10, y0 + 36, 1, MC_GRAY, "Copialos desde la app (MAESTRO /");
-        uiTxt(10, y0 + 48, 1, MC_GRAY, "ESCLAVO) o pon archivos .ino o .cpp");
-        uiTxt(10, y0 + 60, 1, MC_GRAY, "en la carpeta /xrtbox/programas.");
-      } else {
-        if (mSel >= (int)mProgs.size()) mSel = (int)mProgs.size() - 1;
-        if (mSel < mTop) mTop = mSel;
-        if (mSel >= mTop + LIST_ROWS) mTop = mSel - LIST_ROWS + 1;
-        for (int i = 0; i < LIST_ROWS && mTop + i < (int)mProgs.size(); i++) {
-          int k = mTop + i, y = y0 + i * 24;
-          std::string nm = mBaseName(mProgs[k]);
-          size_t dot = nm.rfind('.');
-          if (dot != std::string::npos) nm.resize(dot);
-          if (nm.size() > 18) nm.resize(18);
-          if (k == mSel) {
-            uiAdd(UI_FILL, 2, y, LCD_W - 4, 23, MC_SEL, 0, 0, nullptr, 0);
-            uiAdd(UI_BOX, 2, y, LCD_W - 4, 23, MC_NEON, 0, 0, nullptr, 0);
-          }
-          uiAdd(UI_HIT, 2, y, LCD_W - 4, 23, 0, 0, 0, nullptr, (uint8_t)(ACT_ROW0 + i));   // tocar la fila la elige
-          uiTxt(8, y + 5, 2, k == mSel ? MC_WHITE : 0xC618, nm.c_str());
-        }
-        snprintf(b, sizeof b, "%d/%d", mSel + 1, (int)mProgs.size());
-        uiTxt(LCD_W - 6 - (int)strlen(b) * 6, 32, 1, MC_GRAY, b);
-      }
+      // lista de programas del sitio elegido (memoria o SD)
+      mDrawList(64, LIST_ROWS);
       // aviso
       char msg[sizeof mMsg];
       uint32_t msgT, msgDur;
@@ -838,6 +902,35 @@ static void mBuild() {
       if (n == 0) uiTxt(4, 40, 1, MC_GRAY, "(sin salida todavia)");
       uiBtn(4, 278, 112, 38, "LIMPIAR", ACT_CLEAR);
       uiBtn(124, 278, 112, 38, "VOLVER", ACT_BACK);
+      break;
+    }
+    case SCR_SOURCE: {
+      uiTitle("CARGAR DESDE");
+      char fr[16], sub[32];
+      if (mFreeMemKb >= 1024) snprintf(fr, sizeof fr, "%u.%u MB", (unsigned)(mFreeMemKb / 1024), (unsigned)(mFreeMemKb % 1024 * 10 / 1024));
+      else snprintf(fr, sizeof fr, "%u KB", (unsigned)mFreeMemKb);
+      snprintf(sub, sizeof sub, "%d programas", mCountMem);
+      mSourceButton(36, "MEMORIA", "INTERNA", fr, sub, ACT_SRC_MEM);
+      if (sdMounted.load()) {
+        if (mFreeSdMb >= 1024) snprintf(fr, sizeof fr, "%u.%u GB", (unsigned)(mFreeSdMb / 1024), (unsigned)(mFreeSdMb % 1024 * 10 / 1024));
+        else snprintf(fr, sizeof fr, "%u MB", (unsigned)mFreeSdMb);
+        snprintf(sub, sizeof sub, "%d programas", mCountSd);
+      } else {
+        snprintf(fr, sizeof fr, "NO HAY");
+        snprintf(sub, sizeof sub, "Pon una microSD y MENU > RELEER");
+      }
+      mSourceButton(132, "TARJETA", "SD", fr, sub, ACT_SRC_SD);
+      uiTxt(6, 228, 1, MC_GRAY, "Elige de donde y luego el programa");
+      uiBtn(4, 278, LCD_W - 8, 38, "VOLVER", ACT_BACK);
+      break;
+    }
+    case SCR_PICK: {
+      uiTitle(mSrc == SRC_SD ? "TARJETA SD" : "MEMORIA");
+      mDrawList(30, PICK_ROWS);
+      uiBtn(4, 236, 50, 38, "\x01", ACT_UP);
+      uiBtn(58, 236, 50, 38, "\x02", ACT_DOWN);
+      uiBtn(112, 236, 124, 38, "\x03" "CARGAR", ACT_PICK_LOAD, MC_GREEN);
+      uiBtn(4, 278, LCD_W - 8, 38, "VOLVER", ACT_BACK);
       break;
     }
     case SCR_MENU: {
@@ -919,9 +1012,10 @@ static void mShowBusy(const char* t) {   // solo desde la tarea del maestro
   mBuild();
 }
 
-static void mJobLoad(const char* pathC) {   // tarea del enlace: lee el programa y lo manda (o lo ejecuta aqui)
+static void mJobLoad(int src, const char* pathC) {   // tarea del enlace: lee el programa y lo manda (o lo ejecuta aqui)
   std::string path(pathC);
-  File f = mLibFs().open(path.c_str(), FILE_READ);
+  if (src == SRC_SD && !sdMounted.load()) { mSetMsg(MC_RED, "No hay tarjeta SD"); return; }
+  File f = mSrcFs(src).open(path.c_str(), FILE_READ);
   if (!f) { mSetMsg(MC_RED, "No se pudo leer %s", mBaseName(path).c_str()); return; }
   size_t sz = f.size();
   if (sz == 0 || sz > MAX_PROGRAM) {
@@ -933,7 +1027,7 @@ static void mJobLoad(const char* pathC) {   // tarea del enlace: lee el programa
   code.resize(sz);
   size_t rd = f.read((uint8_t*)&code[0], sz);
   f.close();
-  if (rd != sz) { mSetMsg(MC_RED, "Error leyendo %s", mLibWhere()); return; }
+  if (rd != sz) { mSetMsg(MC_RED, "Error leyendo %s", src == SRC_SD ? "la SD" : "la memoria"); return; }
   std::string name = mBaseName(path);
   size_t dot = name.rfind('.');
   if (dot != std::string::npos) name.resize(dot);
@@ -971,7 +1065,7 @@ static void mJobLoad(const char* pathC) {   // tarea del enlace: lee el programa
 enum { MJ_CONNECT = 1, MJ_SCAN, MJ_LOAD, MJ_CMD };
 struct MJob {
   uint8_t kind;
-  char arg;   // MJ_CMD: la orden (S o R); MJ_CONNECT: 1 = reconexion sin avisos
+  char arg;   // MJ_CMD: la orden (S o R); MJ_CONNECT: 1 = reconexion sin avisos; MJ_LOAD: el sitio (SRC_MEM o SRC_SD)
   char path[100];
 };
 static QueueHandle_t mJobQ = nullptr;
@@ -1030,7 +1124,7 @@ static void mWorkerTask(void*) {
         if (mFound.empty()) mSetMsg(MC_AMBER, "No se encontro ningun X-RTbox por Bluetooth");
         break;
       case MJ_LOAD:
-        mJobLoad(j.path);
+        mJobLoad(j.arg, j.path);
         break;
       case MJ_CMD:
         mWorkAlive("mandando una orden");
@@ -1096,9 +1190,31 @@ static void mAction(int act) {
     case ACT_TARGET:
       mScr = SCR_TARGET;
       break;
-    case ACT_LOAD:
-      if (mProgs.empty()) mSetMsg(MC_RED, "No hay programas en %s", mLibWhere());
-      else mPost(MJ_LOAD, 0, mProgs[mSel].c_str());
+    case ACT_LOAD:   // CARGAR: primero de donde (memoria o SD)
+      mMeasureSources();
+      mScr = SCR_SOURCE;
+      break;
+    case ACT_SRC_MEM:
+    case ACT_SRC_SD: {
+      int src = act == ACT_SRC_SD ? SRC_SD : SRC_MEM;
+      if (src == SRC_SD && !sdMounted.load()) {
+        mSetMsg(MC_RED, "No hay tarjeta SD: ponla y pulsa MENU > RELEER LA SD");
+        break;
+      }
+      if (src != mSrc) {
+        mSrc = src;
+        mSel = mTop = 0;
+        mScanSd();
+      }
+      mScr = SCR_PICK;
+      break;
+    }
+    case ACT_PICK_LOAD:
+      if (mProgs.empty()) {
+        mSetMsg(MC_RED, "No hay programas en %s", mSrc == SRC_SD ? "la SD" : "la memoria");
+        break;
+      }
+      if (mPost(MJ_LOAD, (char)mSrc, mProgs[mSel].c_str())) mScr = SCR_HOME;
       break;
     case ACT_STOP:
       if (mTarget == MT_LOCAL) {
@@ -1185,6 +1301,8 @@ static void mAction(int act) {
       mShowBusy("LEYENDO LA SD");
       mAlive("leyendo la SD");
       mSdMount();
+      mSrc = sdMounted.load() ? SRC_SD : SRC_MEM;
+      mSel = mTop = 0;
       mScanSd();
       mBusy = false;
       if (sdMounted.load()) mSetMsg(MC_GREEN, "SD: %u programas", (unsigned)mProgs.size());
@@ -1206,7 +1324,7 @@ static void mAction(int act) {
       mApplyDisplay();
       break;
     default:
-      if (act >= ACT_ROW0 && act < ACT_ROW0 + LIST_ROWS) {
+      if (act >= ACT_ROW0 && act < ACT_ROW0 + mListRows()) {
         int k = mTop + (act - ACT_ROW0);
         if (k < (int)mProgs.size()) mSel = k;
       } else if (act >= ACT_TGT_BLE0 && act < ACT_TGT_BLE0 + 4) {
@@ -1249,7 +1367,8 @@ static void masterSetup(bool withSd) {
   if (!withSd) Serial.println("[X-RTbox] MODO SEGURO: no se usa la tarjeta SD");
   else if (mSdMount()) Serial.println("[X-RTbox] Maestro: tarjeta SD montada");
   else Serial.println("[X-RTbox] Maestro: sin tarjeta SD");
-  if (!sdMounted.load()) LittleFS.mkdir(LIB_DIR_INT);
+  LittleFS.mkdir(LIB_DIR_INT);
+  mSrc = sdMounted.load() ? SRC_SD : SRC_MEM;
   mScanSd();
   mLibChanged.store(false);
   if (!tcal.ok) mScr = SCR_CAL;   // la primera vez se calibra el tactil
