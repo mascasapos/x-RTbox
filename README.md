@@ -52,8 +52,11 @@ GitHub compila la app gratis y te da un **enlace fijo para descargar el APK desd
 
 1. Conecta el ESP32 al **USB‑C del móvil**. Vale un cable USB‑C a USB‑C, o un adaptador OTG + el cable de tu placa si es micro‑USB. Tiene que ser un cable de datos: los que solo cargan no sirven.
 2. Android preguntará si quieres abrir X-RTbox: di que sí.
-3. En **ENLAZAR ESP32** pulsa **⚡ INSTALAR FIRMWARE BLUETOOTH**. La app detecta el chip, lo pone en modo programación y graba el firmware (entre 30 segundos y 2 minutos). El logo gira y se ve el porcentaje.
+3. En **ENLAZAR ESP32** pulsa **⚡ INSTALAR / ACTUALIZAR FIRMWARE**. La app detecta el chip, lo pone en modo programación y graba el firmware (entre 30 segundos y 2 minutos). El logo gira y se ve el porcentaje.
 4. Si dice que no entra en modo programación: mantén pulsado **BOOT**, pulsa y suelta **RST/EN**, suelta **BOOT** y vuelve a intentarlo.
+5. La primera vez el firmware prepara su memoria interna y tarda unos segundos más en contestar (la ESP32‑32E lo enseña en su pantalla).
+
+**🧹 BORRAR FIRMWARE (DEJAR LA PLACA VACÍA)** (en ENLAZAR y en MAESTRO / ESCLAVO): borra con el cargador de la ROM los 4 MB del principio de cualquier placa conectada al USB‑C (firmware, programa guardado y ajustes; no toca el almacén de la app ni la tarjeta SD). Funciona aunque el firmware que tenga se cuelgue. Después se vuelve a instalar.
 
 Chips compatibles: ESP32, ESP32‑S3, ESP32‑C3 y ESP32‑C6. El **ESP32‑S2 no tiene Bluetooth** y no sirve. Adaptadores USB compatibles: CP210x, CH340/CH341/CH9102/CH343 y el USB nativo de los S3/C3/C6.
 
@@ -207,11 +210,12 @@ pwmTableStart(20000);              // muestras por segundo: 20000 / 400 = 50 Hz 
 |---|---|
 | El USB‑C no detecta el ESP32 | Prueba otro cable (muchos solo cargan). Con placa micro‑USB necesitas un adaptador OTG. Algunos móviles piden activar *OTG* en Ajustes. |
 | "No entra en modo programación" | Mantén BOOT, pulsa y suelta RST/EN, suelta BOOT y reintenta. |
-| "No se detecta el firmware X-RTbox" al enlazar por USB | El ESP32 aún no lo tiene: pulsa *INSTALAR FIRMWARE BLUETOOTH*. |
+| "La placa no contesta" al enlazar por USB | La app espera al firmware que arranca, reinicia la placa una vez y enseña lo que dice al arrancar con el motivo (sin firmware, otro programa, se cuelga, le falta corriente, modo programación). Con **COPIAR TEXTO** se puede mandar. Lo habitual: *BORRAR FIRMWARE* y luego *INSTALAR*. |
+| "MODO SEGURO" | La placa se reinició sola dos veces seguidas mientras arrancaba. Arranca sin el paso que falló ni el programa guardado (a la tercera, solo con el USB) para que la app pueda verla y decir en qué paso fue. **REINICIAR NORMAL** lo vuelve a intentar; si se repite, *BORRAR FIRMWARE* e *INSTALAR*. |
 | La app no encuentra el ESP32 por Bluetooth | ¿Tiene el firmware? Acércalo. En Android 11 o anterior activa la **ubicación** (lo exige Android para buscar Bluetooth). Solo admite un móvil a la vez. |
 | "No se pudo conectar (código 133)" | Error típico de Android: reintenta; si persiste, apaga y enciende el Bluetooth. |
 | `Sketch too big` en el Arduino IDE | *Partition Scheme → Huge APP (3MB No OTA/1MB SPIFFS)*. |
-| El ESP32 se queda raro | Enciéndelo con BOOT pulsado (no ejecuta el programa guardado) y carga otro. |
+| El ESP32 se queda raro | Enciéndelo con BOOT pulsado (no ejecuta el programa guardado) y carga otro. Si un programa guardado lo cuelga al arrancar, a los dos reinicios entra solo en MODO SEGURO. |
 
 ---
 
@@ -223,5 +227,6 @@ pwmTableStart(20000);              // muestras por segundo: 20000 / 400 = 50 Hz 
 - **Instalador de firmware**: implementa el protocolo del cargador ROM de Espressif (como `esptool`): reinicio por DTR/RTS, sincronización, detección del chip, escritura comprimida a 460800 baudios. Si el adaptador no lo aguanta, reintenta solo a 115200.
 - Los programas se comprueban con CRC32 y se guardan en LittleFS (`/xrtbox_programa.cpp`).
 - **Pantalla de la Waveshare ESP32‑C6‑LCD‑1.47**: la maneja una tarea propia del firmware por SPI a 40 MHz con DMA (driver `spi_master` de ESP‑IDF): mientras sale un trozo de imagen se prepara el siguiente. Foto: `G<bytes>|<crc32>|<ancho>|<alto>`, `H<RGB565>…`, `J` → `Y1|…`/`Y0|…`. Vídeo: `V<bytes>|<crc32>`, `U<datos>…`, `N` → `Z1|…`/`Z0|…`. Control: `Cv1`/`Cv0` reproducir/parar, `Cvd`/`Cid` borrar vídeo/foto, `Ci` estado, `Cs<µs/div>|<disparo>|<pin o -1>|<mV/div>|<marcha>` osciloscopio en la placa, `Cx` salir. La placa responde `F<qué muestra>|<foto>|<fotogramas>|<fps>|<escala>|<libre>|<fps reales×10>|<bytes>` y, con el osciloscopio, `q…` con las medidas de cada pin.
+- **Arranque vigilado**: el firmware apunta en la memoria RTC (sobrevive a los reinicios por fallo) el paso del arranque: 1 inicio, 2 memoria interna, 3 SD y táctil / cable, 4 Bluetooth, 5 pantalla, 6 tareas, 7 primer minuto, 8 programa guardado. Con dos reinicios seguidos por fallo (pánico, perro guardián o falta de corriente) arranca en modo seguro 1 (sin ese paso ni el programa) y con tres en modo 2 (solo USB). La trama `T` lleva un 8.º campo: `S<nivel>,<paso>,<motivo>`, `C<paso>,<motivo>` (se cayó una vez y ya va bien) o vacío; `Xr` reinicia normal. En el puerto serie se ve `[X-RTbox] Arranque: ... (RAM libre ...)` en cada paso.
 - **Maestro / esclavo**: `L<bytes>|<crc32>|<nombre>` + `D…` + `E` guarda un programa en la SD del maestro (sin ejecutarlo); `Xl` lista la SD (`xl<n>|<KB libres>|<KB totales>|<sd>` y un `xp<nombre>|<bytes>` por programa), `Xd<nombre>` lo borra y `Xc<rx>|<tx>` activa el cable en un esclavo (`Xc-1|-1` lo quita). La trama de estado `T` lleva al final el papel: `M` (maestro) o `S<rx>,<tx>` (esclavo con cable). El código del maestro está en `esp32/XRTboxESP32/xrtbox_maestro.h`.
 - **Fichero de vídeo `XRV1`** (little endian): `"XRV1"`, ancho, alto (u16), escala 1 o 2, fps (u8), fotogramas (u16), JPEG más grande (u32), reservado (u32); después cada fotograma JPEG precedido de su longitud (u32). Los descomprime [JPEGDEC](https://github.com/bitbank2/JPEGDEC) (Apache 2.0, en `esp32/XRTboxESP32/src/JPEGDEC`). Su firmware usa el esquema de particiones *No OTA (2MB APP/2MB SPIFFS)* para que quepa el vídeo.

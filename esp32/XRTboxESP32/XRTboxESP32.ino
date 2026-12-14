@@ -186,114 +186,6 @@ static const int SAFE_BOOT_PIN = 9;     // boton BOOT
 static const int SAFE_BOOT_PIN = 0;     // boton BOOT
 #endif
 
-// ---------------------------------------------------------------------
-//  Arranque vigilado. Se apunta en la memoria RTC (sobrevive a los reinicios por
-//  fallo, no a quitar la corriente) por que paso va el arranque. Si la placa se
-//  reinicia sola mientras arranca, al volver se sabe donde fue; con dos fallos
-//  seguidos arranca en MODO SEGURO (se salta ese paso y el programa guardado) y
-//  con tres, solo con el USB: asi la app siempre puede verla, decir que paso y
-//  borrarla o reinstalarla. Se sale con un reinicio normal (EN, cable o la app).
-// ---------------------------------------------------------------------
-enum { BS_NONE = 0, BS_START = 1, BS_FS = 2, BS_PERIPH = 3, BS_BLE = 4, BS_SCREEN = 5, BS_TASKS = 6,
-       BS_RUNNING = 7, BS_PROGRAM = 8, BS_STABLE = 100 };
-RTC_NOINIT_ATTR static uint32_t rtcBootMagic;
-RTC_NOINIT_ATTR static uint32_t rtcBootStage;
-RTC_NOINIT_ATTR static uint32_t rtcBootFails;
-static const uint32_t BOOT_MAGIC = 0x58524233;
-static int bootCrashStage = 0;     // paso en el que se cayo el arranque anterior (0: no se cayo)
-static int bootReason = 0;         // esp_reset_reason() de este arranque
-static int bootSafeLevel = 0;      // 0 normal, 1 sin el paso que fallo ni el programa, 2 solo USB
-static bool bootStableMarked = false;
-static bool bleStackUp = false;    // el Bluetooth arranco (en modo seguro puede que no)
-
-static const char* bootStageName(int s) {
-  switch (s) {
-    case BS_START: return "inicio";
-    case BS_FS: return "memoria interna";
-#if XRT_MASTER
-    case BS_PERIPH: return "tarjeta SD y tactil";
-#else
-    case BS_PERIPH: return "cable del maestro";
-#endif
-    case BS_BLE: return "Bluetooth";
-    case BS_SCREEN: return "pantalla";
-    case BS_TASKS: return "tareas";
-    case BS_RUNNING: return "en marcha (primer minuto)";
-    case BS_PROGRAM: return "programa guardado";
-    case BS_STABLE: return "en marcha";
-    default: return "?";
-  }
-}
-
-static bool bootIsCrash(int r) {
-  return r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT || r == ESP_RST_BROWNOUT;
-}
-
-static const char* bootReasonName(int r) {
-  switch (r) {
-    case ESP_RST_PANIC: return "fallo del firmware";
-    case ESP_RST_INT_WDT:
-    case ESP_RST_TASK_WDT:
-    case ESP_RST_WDT: return "se quedo bloqueada";
-    case ESP_RST_BROWNOUT: return "le falto corriente";
-    default: return "reinicio";
-  }
-}
-
-static void bootSet(int s) {
-  rtcBootStage = (uint32_t)s;
-#ifdef XRT_SIM_HOOKS
-  simBootStage(s);
-#endif
-}
-static int bootGet() { return (int)rtcBootStage; }
-
-// true si en este arranque hay que saltarse ese paso
-static bool bootSkip(int s) {
-#ifdef XRT_TEST_SKIP_BLE   // solo para probar el arranque en el emulador (QEMU no tiene Bluetooth)
-  if (s == BS_BLE) return true;
-#endif
-  if (bootSafeLevel >= 2) return s == BS_PERIPH || s == BS_BLE || s == BS_SCREEN || s == BS_PROGRAM;
-  if (bootSafeLevel == 1) return s == BS_PROGRAM || s == bootCrashStage;
-  return false;
-}
-
-static void bootBegin() {
-  bootReason = (int)esp_reset_reason();
-  if (rtcBootMagic != BOOT_MAGIC) {
-    rtcBootMagic = BOOT_MAGIC;
-    rtcBootFails = 0;
-    rtcBootStage = BS_NONE;
-  }
-  if (bootIsCrash(bootReason)) {
-    bootCrashStage = (int)rtcBootStage;
-    if (bootCrashStage == BS_STABLE || bootCrashStage == BS_NONE) rtcBootFails = 0;   // ya iba bien: no es del arranque
-    else rtcBootFails++;
-  } else {
-    rtcBootFails = 0;
-  }
-  bootSafeLevel = rtcBootFails >= 3 ? 2 : (rtcBootFails >= 2 ? 1 : 0);
-  rtcBootStage = BS_START;
-}
-
-// cada segundo desde loop(): un minuto en marcha sin caerse es un arranque bueno
-static void bootTick() {
-  if (bootStableMarked || millis() < 60000) return;
-  bootStableMarked = true;
-  if (bootSafeLevel == 0) rtcBootStage = BS_STABLE;
-}
-
-// la app lo recibe en la trama T: "S<nivel>,<paso>,<motivo>" (modo seguro), "C<paso>,<motivo>" (se cayo y ya va bien) o ""
-static void bootInfo(char* o, size_t n) {
-  if (bootSafeLevel > 0) snprintf(o, n, "S%d,%d,%d", bootSafeLevel, bootCrashStage, bootReason);
-  else if (bootCrashStage) snprintf(o, n, "C%d,%d", bootCrashStage, bootReason);
-  else o[0] = 0;
-}
-
-static void bootLogHeap(const char* what) {
-  Serial.printf("[X-RTbox] Arranque: %s (RAM libre %u, bloque mayor %u)\n", what, (unsigned)ESP.getFreeHeap(),
-                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-}
 
 // ---------------------------------------------------------------------
 //  Buffer circular protegido (varias tareas)
@@ -421,6 +313,115 @@ static std::atomic<uint32_t> lastUsbFrame(0);
 static std::atomic<bool> usbSeen(false);
 static bool usbAppActive() {
   return usbSeen.load() && (uint32_t)(millis() - lastUsbFrame.load()) < 12000u;
+}
+
+// ---------------------------------------------------------------------
+//  Arranque vigilado. Se apunta en la memoria RTC (sobrevive a los reinicios por
+//  fallo, no a quitar la corriente) por que paso va el arranque. Si la placa se
+//  reinicia sola mientras arranca, al volver se sabe donde fue; con dos fallos
+//  seguidos arranca en MODO SEGURO (se salta ese paso y el programa guardado) y
+//  con tres, solo con el USB: asi la app siempre puede verla, decir que paso y
+//  borrarla o reinstalarla. Se sale con un reinicio normal (EN, cable o la app).
+// ---------------------------------------------------------------------
+enum { BS_NONE = 0, BS_START = 1, BS_FS = 2, BS_PERIPH = 3, BS_BLE = 4, BS_SCREEN = 5, BS_TASKS = 6,
+       BS_RUNNING = 7, BS_PROGRAM = 8, BS_STABLE = 100 };
+RTC_NOINIT_ATTR static uint32_t rtcBootMagic;
+RTC_NOINIT_ATTR static uint32_t rtcBootStage;
+RTC_NOINIT_ATTR static uint32_t rtcBootFails;
+static const uint32_t BOOT_MAGIC = 0x58524233;
+static int bootCrashStage = 0;     // paso en el que se cayo el arranque anterior (0: no se cayo)
+static int bootReason = 0;         // esp_reset_reason() de este arranque
+static int bootSafeLevel = 0;      // 0 normal, 1 sin el paso que fallo ni el programa, 2 solo USB
+static bool bootStableMarked = false;
+static bool bleStackUp = false;    // el Bluetooth arranco (en modo seguro puede que no)
+
+static const char* bootStageName(int s) {
+  switch (s) {
+    case BS_START: return "inicio";
+    case BS_FS: return "memoria interna";
+#if XRT_MASTER
+    case BS_PERIPH: return "tarjeta SD y tactil";
+#else
+    case BS_PERIPH: return "cable del maestro";
+#endif
+    case BS_BLE: return "Bluetooth";
+    case BS_SCREEN: return "pantalla";
+    case BS_TASKS: return "tareas";
+    case BS_RUNNING: return "en marcha (primer minuto)";
+    case BS_PROGRAM: return "programa guardado";
+    case BS_STABLE: return "en marcha";
+    default: return "?";
+  }
+}
+
+static bool bootIsCrash(int r) {
+  return r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT || r == ESP_RST_BROWNOUT;
+}
+
+static const char* bootReasonName(int r) {
+  switch (r) {
+    case ESP_RST_PANIC: return "fallo del firmware";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "se quedo bloqueada";
+    case ESP_RST_BROWNOUT: return "le falto corriente";
+    default: return "reinicio";
+  }
+}
+
+static void bootSet(int s) {
+  rtcBootStage = (uint32_t)s;
+#ifdef XRT_SIM_HOOKS
+  simBootStage(s);
+#endif
+}
+static int bootGet() { return (int)rtcBootStage; }
+
+// true si en este arranque hay que saltarse ese paso
+static bool bootSkip(int s) {
+#ifdef XRT_TEST_SKIP_BLE   // solo para probar el arranque en el emulador (QEMU no tiene Bluetooth)
+  if (s == BS_BLE) return true;
+#endif
+  if (bootSafeLevel >= 2) return s == BS_PERIPH || s == BS_BLE || s == BS_SCREEN || s == BS_PROGRAM;
+  if (bootSafeLevel == 1) return s == BS_PROGRAM || s == bootCrashStage;
+  return false;
+}
+
+static void bootBegin() {
+  bootReason = (int)esp_reset_reason();
+  if (rtcBootMagic != BOOT_MAGIC) {
+    rtcBootMagic = BOOT_MAGIC;
+    rtcBootFails = 0;
+    rtcBootStage = BS_NONE;
+  }
+  if (bootIsCrash(bootReason)) {
+    bootCrashStage = (int)rtcBootStage;
+    if (bootCrashStage == BS_STABLE || bootCrashStage == BS_NONE) rtcBootFails = 0;   // ya iba bien: no es del arranque
+    else rtcBootFails++;
+  } else {
+    rtcBootFails = 0;
+  }
+  bootSafeLevel = rtcBootFails >= 3 ? 2 : (rtcBootFails >= 2 ? 1 : 0);
+  rtcBootStage = BS_START;
+}
+
+// cada segundo desde loop(): un minuto en marcha sin caerse es un arranque bueno
+static void bootTick() {
+  if (bootStableMarked || millis() < 60000) return;
+  bootStableMarked = true;
+  if (bootSafeLevel == 0) rtcBootStage = BS_STABLE;
+}
+
+// la app lo recibe en la trama T: "S<nivel>,<paso>,<motivo>" (modo seguro), "C<paso>,<motivo>" (se cayo y ya va bien) o ""
+static void bootInfo(char* o, size_t n) {
+  if (bootSafeLevel > 0) snprintf(o, n, "S%d,%d,%d", bootSafeLevel, bootCrashStage, bootReason);
+  else if (bootCrashStage) snprintf(o, n, "C%d,%d", bootCrashStage, bootReason);
+  else o[0] = 0;
+}
+
+static void bootLogHeap(const char* what) {
+  Serial.printf("[X-RTbox] Arranque: %s (RAM libre %u, bloque mayor %u)\n", what, (unsigned)ESP.getFreeHeap(),
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
 }
 
 // Entrega al loop()
