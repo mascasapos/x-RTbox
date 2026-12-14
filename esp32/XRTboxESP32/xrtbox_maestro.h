@@ -635,6 +635,7 @@ static void uiBtn(int x, int y, int w, int h, const char* t, uint8_t act, uint16
 
 static void uiTitle(const char* t) {
   uiAdd(UI_FILL, 0, 0, LCD_W, 26, MC_BAR, 0, 0, nullptr, 0);
+  uiAdd(UI_BOX, 0, 26, LCD_W, 2, MC_NEON, 0, 0, nullptr, 0);   // raya bajo el titulo
   if (bootSafeLevel) {   // en modo seguro el titulo deja sitio al aviso
     uiTxt(6, 4, 1, MC_NEON, t);
     uiTxt(6, 15, 1, MC_AMBER, "MODO SEGURO: reiniciala para salir");
@@ -1114,6 +1115,37 @@ static void masterSetup(bool withSd) {
   if (!tcal.ok) mScr = SCR_CAL;   // la primera vez se calibra el tactil
 }
 
+// Tres toques en menos de 5 s (fuera de la pantalla principal y de la calibracion) vuelven al
+// menu principal desde donde sea: menu, consola, esclavo, foto, video u osciloscopio.
+static uint32_t mTapT[3] = {0, 0, 0};
+static int mTapI = 0;
+
+static void mTapsClear() {
+  mTapT[0] = mTapT[1] = mTapT[2] = 0;
+}
+
+static bool mTapTriple(uint32_t now) {   // apunta el toque; true si es el tercero en 5 s
+  mTapT[mTapI] = now | 1u;
+  mTapI = (mTapI + 1) % 3;
+  uint32_t oldest = mTapT[mTapI];   // el de hace dos toques
+  return oldest && mTapT[0] && mTapT[1] && mTapT[2] && now - oldest <= 5000;
+}
+
+static void mGoHome() {
+  if (lcdScopeOn.exchange(false)) {   // el osciloscopio en la pantalla (lo mueve el movil): se quita
+    if (scopeBusy.load()) scopeAbort.store(true);
+    lcdStatusReq.store(true);
+  }
+  if (lcdWantVideo.exchange(false)) lcdSaveMode(false);
+  lcdShowMedia.store(false);
+  lcdRedraw.store(true);
+  lcdWake();
+  mCalStep = 0;
+  mScr = SCR_HOME;
+  mSetMsg(MC_GREEN, "Menu principal (3 toques)");
+  mBuild();
+}
+
 static void masterTask(void*) {
   if (bootSafeLevel) mSetMsg(MC_AMBER, "MODO SEGURO: la placa se reinicio sola al arrancar. Reiniciala para salir.");
   else if (mTarget != MT_LOCAL) mOpenTarget();
@@ -1155,7 +1187,11 @@ static void masterTask(void*) {
       downN++;
       if (downN == 2 && !wasDown) {   // toque (dos lecturas seguidas)
         wasDown = true;
-        if (lcdScopeOn.load()) {
+        bool atHome = mScr == SCR_HOME && !media;
+        if (mScr != SCR_CAL && !atHome && mTapTriple(now)) {
+          mTapsClear();
+          mGoHome();
+        } else if (lcdScopeOn.load()) {
           // el osciloscopio lo maneja el movil
         } else if (media) {
           lcdShowMedia.store(false);
@@ -1169,6 +1205,8 @@ static void masterTask(void*) {
           int act = mHit(x, y);
           if (act) mAction(act);
         }
+        // en la pantalla principal se empieza a contar de nuevo
+        if (mScr == SCR_HOME && !lcdShowMedia.load() && !lcdWantVideo.load() && !lcdScopeOn.load()) mTapsClear();
       }
     } else {
       downN = 0;

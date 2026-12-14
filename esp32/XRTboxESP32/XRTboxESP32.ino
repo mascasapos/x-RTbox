@@ -3360,8 +3360,13 @@ static void lcdSendStatus() {
 // ---- osciloscopio en la pantalla (horizontal, 320x172) ----
 static const int SC_W = LCD_H, SC_H = LCD_W;   // en horizontal
 static const int SC_GX = (SC_W - 300) / 2, SC_GY = 11, SC_DX = 30, SC_DY = (SC_H - SC_GY - 1) / 8;   // rejilla de 10x8 cuadros
+#if XRT_E32   // en la ESP32-32E la pantalla solo tiene verde fosforito y negro
+static const uint16_t SC_GREEN = 0x3FE2, SC_GLOW = 0x0000, SC_DOT = 0x3FE2, SC_DOTC = 0x3FE2,
+                      SC_EDGE = 0x3FE2, SC_BAR = 0x0000, SC_TEXT = 0x3FE2, SC_NEON = 0x3FE2, SC_AMBER = 0x3FE2;
+#else
 static const uint16_t SC_GREEN = 0x3FE2, SC_GLOW = 0x1401, SC_DOT = 0x4208, SC_DOTC = 0x7BEF,
                       SC_EDGE = 0x52AA, SC_BAR = 0x1082, SC_TEXT = 0xCE79, SC_NEON = 0xB13F, SC_AMBER = 0xFD20;
+#endif
 static int16_t scLo[SCOPE_MAXPINS][300], scHi[SCOPE_MAXPINS][300];
 
 #include "xrtbox_font5x7.h"
@@ -3601,6 +3606,14 @@ static void uiText(uint16_t* buf, int s0, int rows, int x, int y, const char* t,
   }
 }
 
+#if XRT_E32   // solo verde fosforito y negro: los trazos en verde y los fondos en negro
+#define UI_INK(c) UI_TEXT_GREEN
+#define UI_BG(c) ((uint16_t)0)
+#else
+#define UI_INK(c) (c)
+#define UI_BG(c) (c)
+#endif
+
 static int uiTextW(const char* t, int sc) {
   int n = (int)strlen(t);
   return n ? n * 6 * sc - sc : 0;
@@ -3633,10 +3646,10 @@ static void lcdDrawUi() {
       if (e.kind != UI_CROSS && (e.y >= s0 + rows || e.y + e.h <= s0) && e.kind != UI_TEXT) continue;
       switch (e.kind) {
         case UI_FILL:
-          uiFillClip(buf, s0, rows, e.x, e.y, e.w, e.h, scSw(e.c));
+          uiFillClip(buf, s0, rows, e.x, e.y, e.w, e.h, scSw(UI_BG(e.c)));
           break;
         case UI_BOX: {
-          uint16_t c = scSw(e.c);
+          uint16_t c = scSw(UI_INK(e.c));
           uiFillClip(buf, s0, rows, e.x, e.y, e.w, 2, c);
           uiFillClip(buf, s0, rows, e.x, e.y + e.h - 2, e.w, 2, c);
           uiFillClip(buf, s0, rows, e.x, e.y, 2, e.h, c);
@@ -3647,8 +3660,8 @@ static void lcdDrawUi() {
           uiText(buf, s0, rows, e.x, e.y, e.t, e.scale, e.c);
           break;
         case UI_BUTTON: {
-          uiFillClip(buf, s0, rows, e.x, e.y, e.w, e.h, scSw(e.c2));
-          uint16_t c = scSw(e.c);
+          uiFillClip(buf, s0, rows, e.x, e.y, e.w, e.h, scSw(UI_BG(e.c2)));
+          uint16_t c = scSw(UI_INK(e.c));
           uiFillClip(buf, s0, rows, e.x, e.y, e.w, 2, c);
           uiFillClip(buf, s0, rows, e.x, e.y + e.h - 2, e.w, 2, c);
           uiFillClip(buf, s0, rows, e.x, e.y, 2, e.h, c);
@@ -3658,7 +3671,7 @@ static void lcdDrawUi() {
           break;
         }
         case UI_CROSS: {
-          uint16_t c = scSw(e.c);
+          uint16_t c = scSw(UI_INK(e.c));
           uiFillClip(buf, s0, rows, e.x - e.w / 2, e.y - 1, e.w, 3, c);
           uiFillClip(buf, s0, rows, e.x - 1, e.y - e.w / 2, 3, e.w, c);
           break;
