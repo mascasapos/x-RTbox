@@ -16,7 +16,7 @@ jobs:
       - name: Instalar arduino-cli
         uses: arduino/setup-arduino-cli@v2
 
-      - name: Compilar la ESP32-32E (normal y sin Bluetooth) y el ESP32
+      - name: Compilar la ESP32-32E y el ESP32 (sin Bluetooth ni SD, que QEMU no tiene)
         run: |
           URL="https://espressif.github.io/arduino-esp32/package_esp32_index.json"
           arduino-cli core update-index --additional-urls "$URL"
@@ -25,10 +25,8 @@ jobs:
           echo "#define XRTBOX_FW_VERSION \"qemu\"" > esp32/XRTboxESP32/xrtbox_version.h
           b() { arduino-cli compile --fqbn "esp32:esp32:esp32:PartitionScheme=huge_app" --build-path "build/$1/obj" --output-dir "build/$1" \
                 --additional-urls "$URL" --build-property "compiler.cpp.extra_flags=$2" esp32/XRTboxESP32 | tail -3; }
-          b e32 "-DXRTBOX_E32R28T=1"
-          b e32noble "-DXRTBOX_E32R28T=1 -DXRT_TEST_SKIP_BLE=1"
           b e32nosd "-DXRTBOX_E32R28T=1 -DXRT_TEST_SKIP_BLE=1 -DXRT_TEST_SKIP_SD=1"
-          b esp32 ""
+          b esp32noble "-DXRT_TEST_SKIP_BLE=1"
           ls -la build/*/*.merged.bin
 
       - name: Descargar QEMU de Espressif
@@ -44,8 +42,8 @@ jobs:
 
       - name: Arrancar en QEMU
         run: |
-          for v in e32nosd e32noble esp32; do
-            python3 herramientas/qemu_arranque.py "$QEMU" build/$v/XRTboxESP32.ino.merged.bin build/$v/XRTboxESP32.ino.elf "$A2L" $v 100 || true
+          for v in e32nosd esp32noble; do
+            python3 herramientas/qemu_arranque.py "$QEMU" build/$v/XRTboxESP32.ino.merged.bin build/$v/XRTboxESP32.ino.elf "$A2L" $v 110 || true
           done
           grep -h RESULTADO qemu-*.log /dev/null || true
 

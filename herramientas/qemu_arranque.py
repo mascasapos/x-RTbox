@@ -39,9 +39,6 @@ while time.time() - t0 < secs:
         pass
     if b'\x1eT' in out and not got_t:
         got_t = True
-        t_seen = time.time()
-    if got_t and time.time() - t_seen > 3:
-        break
     if time.time() > next_hello:
         next_hello = time.time() + 2
         try:
@@ -49,6 +46,8 @@ while time.time() - t0 < secs:
         except OSError:
             break
     if q.poll() is not None:
+        break
+    if b'|S2,' in out or out.count(b'|S1,') >= 2:   # ya en modo seguro estable: suficiente
         break
 try:
     s.close()
@@ -70,4 +69,6 @@ for bt in bts[:3]:
     except Exception as e:
         print('addr2line:', e)
 resets = len(re.findall(r'rst:0x', text))
+ts = sorted(set(re.findall(r'<1E>(T[^\n]*)', text)))
+print('Estados T recibidos:', ts)
 print(f'RESULTADO {name}: contesta_T={got_t} reinicios={resets} panico={"Guru Meditation" in text}')

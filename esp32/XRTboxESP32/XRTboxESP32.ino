@@ -328,6 +328,8 @@ enum { BS_NONE = 0, BS_START = 1, BS_FS = 2, BS_PERIPH = 3, BS_BLE = 4, BS_SCREE
 RTC_NOINIT_ATTR static uint32_t rtcBootMagic;
 RTC_NOINIT_ATTR static uint32_t rtcBootStage;
 RTC_NOINIT_ATTR static uint32_t rtcBootFails;
+RTC_NOINIT_ATTR static uint32_t rtcLcdOp;     // 1 mientras la pantalla hace algo (si se cae ahi, es la pantalla)
+RTC_NOINIT_ATTR static uint32_t rtcSwCrash;   // el propio firmware reinicio la placa al ver algo bloqueado
 static const uint32_t BOOT_MAGIC = 0x58524233;
 static int bootCrashStage = 0;     // paso en el que se cayo el arranque anterior (0: no se cayo)
 static int bootReason = 0;         // esp_reset_reason() de este arranque
@@ -396,9 +398,13 @@ static void bootBegin() {
     rtcBootMagic = BOOT_MAGIC;
     rtcBootFails = 0;
     rtcBootStage = BS_NONE;
+    rtcLcdOp = 0;
+    rtcSwCrash = 0;
   }
+  if (bootReason == ESP_RST_SW && rtcSwCrash == BOOT_MAGIC) bootReason = ESP_RST_TASK_WDT;   // bloqueo detectado por el firmware
+  rtcSwCrash = 0;
   if (bootIsCrash(bootReason)) {
-    bootCrashStage = (int)rtcBootStage;
+    bootCrashStage = rtcLcdOp == 1 ? BS_SCREEN : (int)rtcBootStage;
     if (bootCrashStage == BS_STABLE || bootCrashStage == BS_NONE) rtcBootFails = 0;   // ya iba bien: no es del arranque
     else rtcBootFails++;
   } else {
@@ -406,6 +412,17 @@ static void bootBegin() {
   }
   bootSafeLevel = rtcBootFails >= 3 ? 2 : (rtcBootFails >= 2 ? 1 : 0);
   rtcBootStage = BS_START;
+  rtcLcdOp = 0;
+}
+
+// algo se quedo bloqueado (lo ve el propio firmware): reinicio que cuenta como fallo en ese paso
+static void bootFailRestart(int stage) {
+  rtcBootStage = (uint32_t)stage;
+  rtcLcdOp = 0;
+  rtcSwCrash = BOOT_MAGIC;
+  Serial.flush();
+  delay(50);
+  esp_restart();
 }
 
 // cada segundo desde loop(): un minuto en marcha sin caerse es un arranque bueno
@@ -2703,6 +2720,27 @@ static std::atomic<bool> lcdStatusReq(false);
 static std::atomic<int> lcdShowing(0);         // 0 logo, 1 imagen, 2 video, 3 osciloscopio, 4 ocupada
 static std::atomic<int> lcdFps10(0);
 
+// Vigilancia: cada operacion de la pantalla se apunta (aqui y en la memoria RTC). Si una tarda
+// mas de 12 s (bloqueada) loop() reinicia la placa; si se cae en ella, el siguiente arranque lo sabe.
+static std::atomic<uint32_t> lcdOpSince(0);
+static int lcdOpDepth = 0;   // solo la tarea de la pantalla
+static const char* volatile lcdOpName = "";
+struct LcdOp {
+  explicit LcdOp(const char* n) {
+    if (lcdOpDepth++ == 0) {
+      rtcLcdOp = 1;
+      lcdOpName = n;
+      lcdOpSince.store(millis() | 1u);
+    }
+  }
+  ~LcdOp() {
+    if (--lcdOpDepth == 0) {
+      rtcLcdOp = 0;
+      lcdOpSince.store(0);
+    }
+  }
+};
+
 static void lcdSetShowing(int v) {   // lo que se ve; si cambia, se avisa a la app
   if (lcdShowing.exchange(v) != v) lcdStatusReq.store(true);
 }
@@ -2775,6 +2813,7 @@ static bool lcdBusInit() {
 }
 
 static void lcdBusFree() {
+  LcdOp op("lcdBusFree");
   if (!lcdBusUp.load()) return;
   lcdFlush();
   spi_bus_remove_device(lcdDev);
@@ -2857,6 +2896,7 @@ static void lcdLight() {
 
 // Bus y pantalla listos para dibujar (false si el SPI lo tiene un programa)
 static bool lcdStart() {
+  LcdOp op("lcdStart");
   if (lcdProgSpi.load()) return false;
   if (!lcdBufsReady()) return false;
   if (!lcdBusInit()) return false;
@@ -2959,6 +2999,7 @@ static void lcdProgramDoneSpi() {
 
 // ---- imagen guardada y logo ----
 static bool lcdDrawImage() {
+  LcdOp op("lcdDrawImage");
   File f = MFS.open(IMG_PATH, "r");
   if (!f) return false;
   if (f.size() != (size_t)LCD_W * LCD_H * 2) {
@@ -2981,6 +3022,7 @@ static bool lcdDrawImage() {
 
 // sin imagen: el simbolo de radiactividad en morado sobre negro
 static void lcdDrawLogo() {
+  LcdOp op("lcdDrawLogo");
   const uint16_t NEON = 0xB13F, DARK = 0x2008;
   const float cx = LCD_W / 2.0f, cy = LCD_H / 2.0f, R = LCD_W * 0.41f;
   lcdOrient(0);
@@ -3085,6 +3127,7 @@ static int vidDraw(JPEGDRAW* d) {
 }
 
 static void vidClose() {
+  LcdOp op("vidClose");
   lcdFlush();
   if (vidF) vidF.close();
   delete vidDec;
@@ -3098,6 +3141,7 @@ static void vidClose() {
 }
 
 static bool vidOpen() {
+  LcdOp op("vidOpen");
   File f = MFS.open(VID_PATH, "r");
   if (!f) return false;
   int w, h, sc, fps, fr;
@@ -3129,6 +3173,7 @@ static bool vidOpen() {
 }
 
 static bool vidStep() {
+  LcdOp op("vidStep");
   if (vidIdx >= vidFrames) {   // vuelve a empezar
     vidF.seek(XRV_HDR);
     vidIdx = 0;
@@ -3178,6 +3223,7 @@ static void lcdStopVideoSync() {
 }
 
 static void lcdSendStatus() {
+  if (!ctlQueue) return;   // aun arrancando (la memoria puede estar montandose): la app lo pide al enlazar
   static const char* names[] = {"logo", "imagen", "video", "osciloscopio", "ocupada", "maestro"};
   int w = 0, h = 0, sc = 0, fps = 0, fr = 0;
   uint32_t mx = 0;
@@ -3253,6 +3299,7 @@ static void scAdd(ScText* tx, int& nt, int x, int y, uint16_t col, const char* t
 }
 
 static void lcdDrawScope() {
+  LcdOp op("lcdDrawScope");
   LcdScopeCfg c;
   portENTER_CRITICAL(&lcdScopeMux);
   c = lcdScopeCfg;
@@ -3433,6 +3480,7 @@ static int uiTextW(const char* t, int sc) {
 }
 
 static void lcdDrawUi() {
+  LcdOp op("lcdDrawUi");
   static UiEl els[UI_MAX];
   int n;
   xSemaphoreTake(uiMtx, portMAX_DELAY);
@@ -4539,6 +4587,13 @@ void setup() {
   lcdBusSem = xSemaphoreCreateBinary();
   xSemaphoreGive(lcdBusSem);
 #endif
+#if XRT_MASTER
+  // la pantalla de arranque la dibuja su propia tarea: si la pantalla se bloquea, el USB sigue
+  if (!bootSkip(BS_SCREEN)) {
+    uiMtx = xSemaphoreCreateMutex();
+    xTaskCreatePinnedToCore(lcdTask, "xrtbox_lcd", 8192, nullptr, 1, &lcdTaskH, 0);
+  }
+#endif
 
   bootSet(BS_FS);
   if (!LittleFS.begin(false)) {   // la primera vez (o con restos de otro firmware) hay que formatearla
@@ -4576,9 +4631,9 @@ void setup() {
   xTaskCreatePinnedToCore(commTask, "xrtbox_comm", 6144, nullptr, 2, nullptr, 0);
   xTaskCreatePinnedToCore(scopeTask, "xrtbox_scope", 6144, nullptr, 1, &scopeTaskH, 0);
 #if XRT_LCD
-  // la pantalla (imagen, video u osciloscopio) la maneja su propia tarea
-  if (!bootSkip(BS_SCREEN)) xTaskCreatePinnedToCore(lcdTask, "xrtbox_lcd", 8192, nullptr, 1, &lcdTaskH, 0);
-  else Serial.println("[X-RTbox] MODO SEGURO: sin pantalla");
+  // la pantalla (imagen, video u osciloscopio) la maneja su propia tarea (en el maestro ya esta en marcha)
+  if (bootSkip(BS_SCREEN)) Serial.println("[X-RTbox] MODO SEGURO: sin pantalla");
+  else if (!lcdTaskH) xTaskCreatePinnedToCore(lcdTask, "xrtbox_lcd", 8192, nullptr, 1, &lcdTaskH, 0);
 #endif
 #if XRT_MASTER
   if (!bootSkip(BS_SCREEN)) xTaskCreatePinnedToCore(masterTask, "xrtbox_master", 8192, nullptr, 1, nullptr, 0);
@@ -4596,5 +4651,12 @@ void setup() {
 void loop() {
   // todo el trabajo lo hacen las tareas xrtbox_vm y xrtbox_comm
   bootTick();
+#if XRT_LCD
+  uint32_t op = lcdOpSince.load();
+  if (op && (int32_t)(millis() - op) > 12000) {   // con signo: op puede ir 1 ms por delante (millis() | 1)
+    Serial.printf("[X-RTbox] La pantalla no responde (%s): se reinicia la placa (si se repite, arrancara sin pantalla)\n", (const char*)lcdOpName);
+    bootFailRestart(BS_SCREEN);
+  }
+#endif
   vTaskDelay(pdMS_TO_TICKS(1000));
 }

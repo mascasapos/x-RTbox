@@ -781,36 +781,28 @@ static void mBuild() {
   if (!same) lcdWake();
 }
 
-// Pantalla de arranque: se dibuja aqui mismo (la tarea de la pantalla aun no existe).
+// Pantalla de arranque: la dibuja la tarea de la pantalla (setup no espera por ella).
 // Si la placa se queda parada, lo ultimo que se ve dice en que paso fue.
 static void bootScreen(const char* l1, const char* l2) {
-  if (bootSkip(BS_SCREEN) || !lcdBusSem) return;
-  if (!uiMtx) uiMtx = xSemaphoreCreateMutex();
-  if (!uiMtx) return;
-  int prev = bootGet();
-  bootSet(BS_SCREEN);   // si se cae dibujando, el siguiente arranque se salta la pantalla
-  if (lcdStart()) {
-    mElN = 0;
-    uiTxt((LCD_W - uiTextW("X-RTBOX", 4)) / 2, 92, 4, MC_NEON, "X-RTBOX");
-    uiTxt((LCD_W - uiTextW("MAESTRO ESP32-32E", 1)) / 2, 132, 1, MC_GRAY, "MAESTRO ESP32-32E");
-    uiTxt((LCD_W - uiTextW(l1, 2)) / 2, 172, 2, MC_WHITE, l1);
-    uiTxt((LCD_W - uiTextW(l2, 1)) / 2, 196, 1, MC_GRAY, l2);
-    if (bootSafeLevel) {
-      uiTxt((LCD_W - uiTextW("MODO SEGURO", 2)) / 2, 236, 2, MC_AMBER, "MODO SEGURO");
-      char b[42];
-      snprintf(b, sizeof b, "Fallo en: %s", bootStageName(bootCrashStage));
-      uiTxt((LCD_W - uiTextW(b, 1)) / 2, 260, 1, MC_AMBER, b);
-    }
-    xSemaphoreTake(uiMtx, portMAX_DELAY);
-    memcpy(uiEls, mEls, sizeof(UiEl) * mElN);
-    uiN = mElN;
-    xSemaphoreGive(uiMtx);
-    lcdDrawUi();
-    lcdFlush();
-    lcdLight();
-    mElN = 0;
+  if (bootSkip(BS_SCREEN) || !uiMtx) return;
+  mElN = 0;
+  uiTxt((LCD_W - uiTextW("X-RTBOX", 4)) / 2, 92, 4, MC_NEON, "X-RTBOX");
+  uiTxt((LCD_W - uiTextW("MAESTRO ESP32-32E", 1)) / 2, 132, 1, MC_GRAY, "MAESTRO ESP32-32E");
+  uiTxt((LCD_W - uiTextW(l1, 2)) / 2, 172, 2, MC_WHITE, l1);
+  uiTxt((LCD_W - uiTextW(l2, 1)) / 2, 196, 1, MC_GRAY, l2);
+  if (bootSafeLevel) {
+    uiTxt((LCD_W - uiTextW("MODO SEGURO", 2)) / 2, 236, 2, MC_AMBER, "MODO SEGURO");
+    char b[42];
+    snprintf(b, sizeof b, "Fallo en: %s", bootStageName(bootCrashStage));
+    uiTxt((LCD_W - uiTextW(b, 1)) / 2, 260, 1, MC_AMBER, b);
   }
-  bootSet(prev);
+  xSemaphoreTake(uiMtx, portMAX_DELAY);
+  memcpy(uiEls, mEls, sizeof(UiEl) * mElN);
+  uiN = mElN;
+  uiDirty.store(true);
+  xSemaphoreGive(uiMtx);
+  lcdWake();
+  mElN = 0;
 }
 
 static int mHit(int x, int y) {
@@ -1062,7 +1054,7 @@ static void mAction(int act) {
 //  Arranque y tarea del maestro
 // =====================================================================
 static void masterSetup(bool withSd) {
-  if (!uiMtx) uiMtx = xSemaphoreCreateMutex();
+  if (!uiMtx) uiMtx = xSemaphoreCreateMutex();   // sin pantalla (modo seguro) no se creo antes
   mNoteQ = xQueueCreate(16, sizeof(MNote));
   mLoadSettings();
   tpInit();
