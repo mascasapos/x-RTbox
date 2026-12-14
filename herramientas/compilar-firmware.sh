@@ -13,7 +13,14 @@ VER=$(arduino-cli core search esp32 --all --additional-urls "$URL" | grep 'esp32
 if [ -z "$VER" ]; then VER="3.3.0"; fi
 echo "Usando el core esp32 $VER"
 echo "core=$VER" >> "$GITHUB_OUTPUT"
-arduino-cli core install "esp32:esp32@$VER" --additional-urls "$URL" || exit 1
+# la descarga de las herramientas a veces se corta: se reintenta
+ok=0
+for intento in 1 2 3 4; do
+  if arduino-cli core install "esp32:esp32@$VER" --additional-urls "$URL"; then ok=1; break; fi
+  echo "Fallo la descarga del core (intento $intento): se reintenta en 20 s"
+  sleep 20
+done
+[ "$ok" = 1 ] || exit 1
 python3 -m pip install --quiet --break-system-packages esptool 2>/dev/null || python3 -m pip install --quiet --user esptool || true
 
 # Version del firmware = huella del codigo fuente (la app la compara con la del ESP32)

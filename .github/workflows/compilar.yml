@@ -57,6 +57,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           shopt -s nullglob
+          fw=(firmware-out/*.bin)
+          # sin todos los firmwares no se publica (no se pisa el APK bueno con uno incompleto)
+          if [ "${#fw[@]}" -lt 7 ]; then echo "::error::Solo hay ${#fw[@]} firmwares: no se publica"; exit 1; fi
           files=(X-RTbox.apk firmware-out/*.bin)
           gh release delete apk --yes --cleanup-tag || true
           gh release create apk "${files[@]}" \
