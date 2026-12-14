@@ -47,7 +47,7 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/bg_panel"
                 android:padding="10dp"
-                android:text="La ESP32-32E de 2,8 pulgadas es el MAESTRO: guarda tus programas en su tarjeta microSD y, desde su pantalla táctil, los carga en el ESCLAVO por cable o por Bluetooth, sin móvil. Las demás placas (ESP32, S3, C3, C6, Waveshare, Feather) son ESCLAVOS. El móvil sigue sirviendo con todas."
+                android:text="La ESP32-32E de 2,8 pulgadas es el MAESTRO: guarda tus programas (en su tarjeta microSD o, sin tarjeta, en su memoria interna) y, desde su pantalla táctil, los carga en el ESCLAVO por cable o por Bluetooth, sin móvil. Las demás placas (ESP32, S3, C3, C6, Waveshare, Feather) son ESCLAVOS. Aquí se enlazan solo para su configuración; para usar la pantalla (fotos y vídeos) o cargar programas, usa ENLAZAR."
                 android:textColor="@color/text_dim"
                 android:textSize="13sp" />
 
@@ -69,6 +69,58 @@
                 android:padding="10dp"
                 android:textColor="#FFFFFFFF"
                 android:textSize="14sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/msScan"
+                    style="@style/NeonButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:minHeight="52dp"
+                    android:text="BLUETOOTH"
+                    android:textSize="15sp" />
+
+                <Button
+                    android:id="@+id/msUsb"
+                    style="@style/NeonButton"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginLeft="10dp"
+                    android:layout_weight="1"
+                    android:minHeight="52dp"
+                    android:text="USB-C"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/msHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Enlaza aquí el maestro o un esclavo para su configuración (programas del maestro, cable del esclavo)."
+                android:textColor="@color/text_dim"
+                android:textSize="11sp" />
+
+            <LinearLayout
+                android:id="@+id/msDevices"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+
+            <Button
+                android:id="@+id/msDisconnect"
+                style="@style/SmallButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="DESENLAZAR"
+                android:visibility="gone" />
 
             <Button
                 android:id="@+id/btnInstallMaster"
@@ -116,7 +168,8 @@
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="TARJETA SD DEL MAESTRO"
+                    android:id="@+id/sdTitle"
+                    android:text="PROGRAMAS DEL MAESTRO"
                     android:textColor="#FFB026FF"
                     android:textSize="13sp"
                     android:textStyle="bold" />
@@ -135,7 +188,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="COPIAR MIS PROGRAMAS A LA SD" />
+                    android:text="COPIAR MIS PROGRAMAS AL MAESTRO" />
 
                 <Button
                     android:id="@+id/btnListSd"

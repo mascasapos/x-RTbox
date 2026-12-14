@@ -134,9 +134,14 @@ static void mLoadSettings() {
 }
 
 // =====================================================================
-//  Biblioteca de programas en la SD
+//  Biblioteca de programas: en la tarjeta SD (/xrtbox/programas y la raiz) o, sin tarjeta,
+//  en la memoria interna (LittleFS, /programas: unos 800 KB, sitio para mas de 100 programas)
 // =====================================================================
 static const char* LIB_DIR = "/xrtbox/programas";
+static const char* LIB_DIR_INT = "/programas";
+static fs::FS& mLibFs() { return sdMounted.load() ? (fs::FS&)SD : (fs::FS&)LittleFS; }
+static const char* mLibDir() { return sdMounted.load() ? LIB_DIR : LIB_DIR_INT; }
+static const char* mLibWhere() { return sdMounted.load() ? "la SD" : "la memoria"; }
 static std::vector<std::string> mProgs;     // rutas completas
 static std::atomic<bool> mLibChanged(true);
 
@@ -153,8 +158,8 @@ static std::string mBaseName(const std::string& path) {
   return k == std::string::npos ? path : path.substr(k + 1);
 }
 
-static void mScanDir(const char* dir, std::vector<std::string>& out) {
-  File d = SD.open(dir);
+static void mScanDir(fs::FS& fsys, const char* dir, std::vector<std::string>& out) {
+  File d = fsys.open(dir);
   if (!d || !d.isDirectory()) return;
   File f = d.openNextFile();
   while (f && out.size() < 120) {
@@ -168,11 +173,18 @@ static void mScanDir(const char* dir, std::vector<std::string>& out) {
   }
 }
 
+static void mScanLib(std::vector<std::string>& v) {
+  if (sdMounted.load()) {
+    mScanDir(SD, LIB_DIR, v);
+    mScanDir(SD, "/", v);
+  } else {
+    mScanDir(LittleFS, LIB_DIR_INT, v);   // en la raiz de la memoria esta el programa guardado: no se lista
+  }
+}
+
 static void mScanSd() {
   mProgs.clear();
-  if (!sdMounted.load()) return;
-  mScanDir(LIB_DIR, mProgs);
-  mScanDir("/", mProgs);
+  mScanLib(mProgs);
   std::sort(mProgs.begin(), mProgs.end(), [](const std::string& a, const std::string& b) {
     return strcasecmp(mBaseName(a).c_str(), mBaseName(b).c_str()) < 0;
   });
@@ -189,27 +201,33 @@ static std::string mSafeName(const std::string& n) {
 }
 
 static void mLibSave(const std::string& name, const std::string& code) {
-  if (!sdMounted.load()) { sendCtl('!', "El maestro no tiene tarjeta SD: inserta una microSD y vuelve a intentarlo"); return; }
-  std::string path = std::string(LIB_DIR) + "/" + mSafeName(name);
-  File f = SD.open(path.c_str(), FILE_WRITE);
-  if (!f) { sendCtl('!', "No se pudo escribir en la tarjeta SD"); return; }
+  fs::FS& fsys = mLibFs();
+  fsys.mkdir(mLibDir());
+  std::string path = std::string(mLibDir()) + "/" + mSafeName(name);
+  File f = fsys.open(path.c_str(), FILE_WRITE);
+  if (!f) { sendCtl('!', "No se pudo escribir en %s del maestro", mLibWhere()); return; }
   size_t w = f.write((const uint8_t*)code.data(), code.size());
   f.close();
-  if (w != code.size()) { sendCtl('!', "La tarjeta SD esta llena"); return; }
+  if (w != code.size()) {
+    fsys.remove(path.c_str());
+    sendCtl('!', "%s del maestro esta llena", sdMounted.load() ? "La SD" : "La memoria");
+    return;
+  }
   mLibChanged.store(true);
-  sendCtl('K', "Guardado en la SD del maestro: %s", mSafeName(name).c_str());
+  sendCtl('K', "Guardado en %s del maestro: %s", mLibWhere(), mSafeName(name).c_str());
 }
 
 // Lista para la app: x l<cuantos>|<KB libres>|<KB totales>|<sd 0/1> y una x p<nombre>|<bytes> por programa
 static void mLibList() {
-  if (!sdMounted.load()) { sendCtl('x', "l0|0|0|0"); return; }
   std::vector<std::string> v;
-  mScanDir(LIB_DIR, v);
-  mScanDir("/", v);
-  uint64_t tot = SD.totalBytes(), used = SD.usedBytes();
-  sendCtl('x', "l%u|%u|%u|1", (unsigned)v.size(), (unsigned)((tot - used) / 1024), (unsigned)(tot / 1024));
+  mScanLib(v);
+  bool sd = sdMounted.load();
+  uint64_t tot = sd ? SD.totalBytes() : LittleFS.totalBytes(), used = sd ? SD.usedBytes() : LittleFS.usedBytes();
+  if (used > tot) used = tot;
+  sendCtl('x', "l%u|%u|%u|%d", (unsigned)v.size(), (unsigned)((tot - used) / 1024), (unsigned)(tot / 1024), sd ? 1 : 0);
+  fs::FS& fsys = mLibFs();
   for (auto& p : v) {
-    File f = SD.open(p.c_str(), FILE_READ);
+    File f = fsys.open(p.c_str(), FILE_READ);
     unsigned sz = f ? (unsigned)f.size() : 0;
     if (f) f.close();
     sendCtl('x', "p%s|%u", mBaseName(p).c_str(), sz);
@@ -218,13 +236,12 @@ static void mLibList() {
 }
 
 static void mLibDelete(const std::string& name) {
-  if (!sdMounted.load()) return;
   std::string n = mBaseName(name);
-  std::string p1 = std::string(LIB_DIR) + "/" + n, p2 = "/" + n;
-  bool ok = SD.remove(p1.c_str()) || SD.remove(p2.c_str());
+  std::string p1 = std::string(mLibDir()) + "/" + n, p2 = "/" + n;
+  bool ok = mLibFs().remove(p1.c_str()) || (sdMounted.load() && SD.remove(p2.c_str()));
   mLibChanged.store(true);
-  if (ok) sendCtl('K', "Borrado de la SD del maestro: %s", n.c_str());
-  else sendCtl('!', "No esta en la SD: %s", n.c_str());
+  if (ok) sendCtl('K', "Borrado de %s del maestro: %s", mLibWhere(), n.c_str());
+  else sendCtl('!', "No esta en %s del maestro: %s", mLibWhere(), n.c_str());
   mLibList();
 }
 
@@ -311,6 +328,15 @@ static uint32_t mMsgT = 0;
 static std::atomic<bool> mUiNeed(true);
 static volatile bool mCableAck = false;
 static volatile char mCableAckType = 0;
+
+// Vigilancia: la tarea del maestro apunta cuando da una vuelta (y en los envios largos).
+// Si se queda 20 s parada (p. ej. esperando al Bluetooth del esclavo), loop() reinicia la placa.
+static std::atomic<uint32_t> mBeat(0);
+static const char* volatile mDoing = "";
+static void mAlive(const char* what) {
+  mBeat.store(millis() | 1u);
+  mDoing = what;
+}
 
 static void mSetMsg(uint16_t col, const char* fmt, ...) {
   va_list ap;
@@ -414,6 +440,7 @@ static void mCableFrame(char type, const uint8_t* d, size_t n) {
 
 static bool mCableSend(char type, const uint8_t* d, size_t n) {   // con acuse de recibo
   for (int att = 0; att < 3; att++) {
+    mAlive("enviando por el cable");
     mCableAck = false;
     mCableFrame(type, d, n);
     uint32_t t0 = millis();
@@ -471,6 +498,7 @@ static bool mBleConnect() {
     mCli->setClientCallbacks(new MCliCB());
   }
   BLEAddress addr(mBleAddr, mBleType);
+  mAlive("conectando por Bluetooth");
   if (!mCli->connect(addr, mBleType, 6000)) return false;
   mCli->setMTU(247);
   BLERemoteService* svc = mCli->getService(BLEUUID(SERVICE_UUID));
@@ -493,7 +521,8 @@ static bool mBleConnect() {
 }
 
 static bool mBleSend(char type, const uint8_t* d, size_t n) {
-  if (!mBleUp.load() || !mRxCh) return false;
+  if (!mBleUp.load() || !mRxCh || !mCli || !mCli->isConnected()) return false;
+  mAlive("enviando por Bluetooth");
   static uint8_t buf[520];
   if (n + 1 > sizeof buf) return false;
   buf[0] = (uint8_t)type;
@@ -511,6 +540,7 @@ static void mBleScan() {
   sc->setActiveScan(true);
   sc->setInterval(100);
   sc->setWindow(99);
+  mAlive("buscando por Bluetooth");
   BLEScanResults* r = sc->start(4, false);
   if (r) {
     BLEUUID want(SERVICE_UUID);
@@ -577,7 +607,6 @@ static int mSel = 0, mTop = 0;
 static const int LIST_ROWS = 6;
 static int mCalStep = 0;
 static int mCalRaw[3][2];
-static uint8_t mActs[UI_MAX];
 static UiEl mEls[UI_MAX];
 static int mElN = 0;
 static bool mBusy = false;          // mandando un programa
@@ -596,7 +625,7 @@ static void uiAdd(uint8_t kind, int x, int y, int w, int h, uint16_t c, uint16_t
   e.c2 = c2;
   e.scale = (uint8_t)scale;
   snprintf(e.t, sizeof e.t, "%s", t ? t : "");
-  mActs[mElN] = act;
+  e.act = act;
   mElN++;
 }
 static void uiTxt(int x, int y, int sc, uint16_t c, const char* t) { uiAdd(UI_TEXT, x, y, 0, 7 * sc, c, 0, sc, t, 0); }
@@ -612,7 +641,8 @@ static void uiTitle(const char* t) {
   } else {
     uiTxt(6, 6, 2, MC_NEON, t);
   }
-  uiTxt(LCD_W - 20, 10, 1, sdMounted.load() ? MC_GREEN : MC_RED, "SD");
+  if (sdMounted.load()) uiTxt(LCD_W - 20, 10, 1, MC_GREEN, "SD");
+  else uiTxt(LCD_W - 26, 10, 1, MC_AMBER, "MEM");
 }
 
 static void mTargetName(char* o, size_t n) {
@@ -666,12 +696,12 @@ static void mBuild() {
       uiTxt(6, 44, 2, col, b);
       // lista de programas de la SD
       int y0 = 64;
-      if (!sdMounted.load()) {
-        uiTxt(10, y0 + 10, 2, MC_RED, "Sin tarjeta SD");
-        uiTxt(10, y0 + 36, 1, MC_GRAY, "Inserta una microSD (FAT32) y pulsa");
-        uiTxt(10, y0 + 48, 1, MC_GRAY, "MENU > RELEER LA SD. Los programas van");
-        uiTxt(10, y0 + 60, 1, MC_GRAY, "en /xrtbox/programas (o se copian desde");
-        uiTxt(10, y0 + 72, 1, MC_GRAY, "la app: MAESTRO / ESCLAVO).");
+      if (mProgs.empty() && !sdMounted.load()) {
+        uiTxt(10, y0 + 10, 2, MC_GRAY, "Sin programas");
+        uiTxt(10, y0 + 36, 1, MC_GRAY, "Sin tarjeta SD se guardan en la");
+        uiTxt(10, y0 + 48, 1, MC_GRAY, "memoria interna (caben mas de 100).");
+        uiTxt(10, y0 + 60, 1, MC_GRAY, "Copialos desde la app: MAESTRO /");
+        uiTxt(10, y0 + 72, 1, MC_GRAY, "ESCLAVO > COPIAR MIS PROGRAMAS.");
       } else if (mProgs.empty()) {
         uiTxt(10, y0 + 10, 2, MC_GRAY, "SD sin programas");
         uiTxt(10, y0 + 36, 1, MC_GRAY, "Copialos desde la app (MAESTRO /");
@@ -805,13 +835,20 @@ static void bootScreen(const char* l1, const char* l2) {
   mElN = 0;
 }
 
+// Que boton hay en (x, y) en lo que se ve ahora mismo en la pantalla
 static int mHit(int x, int y) {
-  for (int i = mElN - 1; i >= 0; i--) {
-    if (!mActs[i]) continue;
-    const UiEl& e = mEls[i];
-    if (x >= e.x && x < e.x + e.w && y >= e.y && y < e.y + e.h) return mActs[i];
+  int act = ACT_NONE;
+  xSemaphoreTake(uiMtx, portMAX_DELAY);
+  for (int i = uiShownN - 1; i >= 0; i--) {
+    const UiEl& e = uiShown[i];
+    if (!e.act) continue;
+    if (x >= e.x && x < e.x + e.w && y >= e.y && y < e.y + e.h) {
+      act = e.act;
+      break;
+    }
   }
-  return ACT_NONE;
+  xSemaphoreGive(uiMtx);
+  return act;
 }
 
 // ---- acciones ----
@@ -822,9 +859,9 @@ static void mShowBusy(const char* t) {
 }
 
 static void mLoadSelected() {
-  if (mProgs.empty()) { mSetMsg(MC_RED, "No hay programas en la SD"); return; }
+  if (mProgs.empty()) { mSetMsg(MC_RED, "No hay programas en %s", mLibWhere()); return; }
   const std::string& path = mProgs[mSel];
-  File f = SD.open(path.c_str(), FILE_READ);
+  File f = mLibFs().open(path.c_str(), FILE_READ);
   if (!f) { mSetMsg(MC_RED, "No se pudo leer %s", mBaseName(path).c_str()); return; }
   size_t sz = f.size();
   if (sz == 0 || sz > MAX_PROGRAM) {
@@ -836,7 +873,7 @@ static void mLoadSelected() {
   code.resize(sz);
   size_t rd = f.read((uint8_t*)&code[0], sz);
   f.close();
-  if (rd != sz) { mSetMsg(MC_RED, "Error leyendo la SD"); return; }
+  if (rd != sz) { mSetMsg(MC_RED, "Error leyendo %s", mLibWhere()); return; }
   std::string name = mBaseName(path);
   size_t dot = name.rfind('.');
   if (dot != std::string::npos) name.resize(dot);
@@ -1000,7 +1037,8 @@ static void mAction(int act) {
       mSdMount();
       mScanSd();
       mBusy = false;
-      mSetMsg(sdMounted.load() ? MC_GREEN : MC_RED, sdMounted.load() ? "SD: %u programas" : "No se pudo leer la tarjeta SD", (unsigned)mProgs.size());
+      if (sdMounted.load()) mSetMsg(MC_GREEN, "SD: %u programas", (unsigned)mProgs.size());
+      else mSetMsg(MC_AMBER, "Sin SD: %u programas en la memoria", (unsigned)mProgs.size());
       mScr = SCR_HOME;
       break;
     case ACT_CAL:
@@ -1070,6 +1108,7 @@ static void masterSetup(bool withSd) {
   if (!withSd) Serial.println("[X-RTbox] MODO SEGURO: no se usa la tarjeta SD");
   else if (mSdMount()) Serial.println("[X-RTbox] Maestro: tarjeta SD montada");
   else Serial.println("[X-RTbox] Maestro: sin tarjeta SD");
+  if (!sdMounted.load()) LittleFS.mkdir(LIB_DIR_INT);
   mScanSd();
   mLibChanged.store(false);
   if (!tcal.ok) mScr = SCR_CAL;   // la primera vez se calibra el tactil
@@ -1083,6 +1122,7 @@ static void masterTask(void*) {
   int downN = 0;
   uint32_t lastPing = 0, lastInfo = 0, lastUi = 0, lastBleTry = 0;
   for (;;) {
+    mAlive("");
     // mensajes del esclavo
     mCablePoll();
     MNote nt;

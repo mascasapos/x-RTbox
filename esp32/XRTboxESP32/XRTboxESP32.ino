@@ -288,7 +288,7 @@ static const size_t USB_RX_BUF = 4096;   // buffer de recepcion por USB (por def
 struct LcdScopeCfg { uint32_t divUs; int trig; int chan; int mvDiv; bool run; int dest; };
 struct ScText { int x, y; uint16_t c; char t[48]; };   // texto del osciloscopio de la pantalla
 // elementos de la interfaz del maestro (rectangulos y textos que dibuja la tarea de la pantalla)
-struct UiEl { int16_t x, y, w, h; uint16_t c, c2; uint8_t kind, scale; char t[42]; };
+struct UiEl { int16_t x, y, w, h; uint16_t c, c2; uint8_t kind, scale, act; char t[41]; };   // act: lo que hace al tocarlo
 static void lcdProgramWantsSpi();
 static void lcdProgramDoneSpi();
 #endif
@@ -300,6 +300,8 @@ static std::atomic<bool> masterCableOn(false);  // el maestro usa el cable (pine
 // Enlace por cable maestro-esclavo: UART con las mismas tramas que el USB (0x1E tipo base64 \n).
 // En los esclavos se activa desde la app (pines guardados en la memoria); el maestro lo usa como cliente.
 static std::atomic<int> linkRxPin(-1), linkTxPin(-1);
+static std::atomic<bool> slaveMode(false);       // configurada como esclavo desde la app (MAESTRO / ESCLAVO)
+static std::atomic<bool> lcdSlavePhoto(false);   // en un esclavo con pantalla: la foto se ve solo si se acaba de mandar
 static uint32_t linkBaud = 230400;
 static std::atomic<uint32_t> lastLinkFrame(0);
 static std::atomic<bool> linkSeen(false);
@@ -328,7 +330,7 @@ static bool usbAppActive() {
 //  borrarla o reinstalarla. Se sale con un reinicio normal (EN, cable o la app).
 // ---------------------------------------------------------------------
 enum { BS_NONE = 0, BS_START = 1, BS_FS = 2, BS_PERIPH = 3, BS_BLE = 4, BS_SCREEN = 5, BS_TASKS = 6,
-       BS_RUNNING = 7, BS_PROGRAM = 8, BS_STABLE = 100 };
+       BS_RUNNING = 7, BS_PROGRAM = 8, BS_MASTER = 9, BS_STABLE = 100 };
 RTC_NOINIT_ATTR static uint32_t rtcBootMagic;
 RTC_NOINIT_ATTR static uint32_t rtcBootStage;
 RTC_NOINIT_ATTR static uint32_t rtcBootFails;
@@ -355,6 +357,7 @@ static const char* bootStageName(int s) {
     case BS_TASKS: return "tareas";
     case BS_RUNNING: return "en marcha (primer minuto)";
     case BS_PROGRAM: return "programa guardado";
+    case BS_MASTER: return "maestro (enlace con el esclavo)";
     case BS_STABLE: return "en marcha";
     default: return "?";
   }
@@ -517,6 +520,7 @@ static void sendState() {
   strcpy(role, "M");
 #else
   if (linkRxPin.load() >= 0) snprintf(role, sizeof role, "S%d,%d", linkRxPin.load(), linkTxPin.load());
+  else if (slaveMode.load()) strcpy(role, "S");   // esclavo solo por Bluetooth
 #endif
   // y despues como fue el arranque (modo seguro o un fallo anterior), vacio si fue normal
   char boot[24];
@@ -3029,6 +3033,104 @@ static bool lcdDrawImage() {
   return true;
 }
 
+// esclavo: una cadena de 3 eslabones pixelada, solo en gris sobre negro (34 x 64 celdas de 5 px)
+static const char* const kChain[64] = {
+    "                                  ",
+    "             #######.             ",
+    "            #########.            ",
+    "           ###......##.           ",
+    "          ###.      .##.          ",
+    "          ##.        .#.          ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         .#.          ##.         ",
+    "          ##.  ###.  ##.          ",
+    "          .#. #####. ##.          ",
+    "           .. #####. #.           ",
+    "            . ##..#. .            ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "              #.  #.              ",
+    "             #######.             ",
+    "            #########.            ",
+    "           ###########.           ",
+    "          ###..####..##.          ",
+    "          ##.  ....  .#.          ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         ##.          ##.         ",
+    "         .#.          ##.         ",
+    "          ##.        ##.          ",
+    "          .##.      ###.          ",
+    "           .##########.           ",
+    "            .########.            ",
+    "             ........             ",
+    "                                  ",
+};
+
+static void lcdDrawChain() {
+  LcdOp op("lcdDrawChain");
+  const uint16_t GRAY = 0x9CF3, DARK = 0x5ACB;   // #9C9C9C y #585858
+  const int CW = 34, CH = 64, CS = 5;
+  const int ox = (LCD_W - CW * CS) / 2, oy = (LCD_H - CH * CS) / 2;
+  lcdOrient(0);
+  lcdWindow(0, 0, LCD_W - 1, LCD_H - 1);
+  const int band = (int)(LCD_BUFSZ / (LCD_W * 2));
+  for (int y0 = 0; y0 < LCD_H; y0 += band) {
+    int rows = LCD_H - y0 < band ? LCD_H - y0 : band;
+    uint8_t* b = lcdNextBuf();
+    for (int r = 0; r < rows; r++) {
+      int y = y0 + r, cy = (y - oy) / CS;
+      for (int x = 0; x < LCD_W; x++) {
+        int cx = (x - ox) / CS;
+        uint16_t c = 0;
+        if (y >= oy && x >= ox && cy < CH && cx < CW) {
+          char k = kChain[cy][cx];
+          c = k == '#' ? GRAY : (k == '.' ? DARK : 0);
+        }
+        size_t o = ((size_t)r * LCD_W + x) * 2;
+        b[o] = (uint8_t)(c >> 8);
+        b[o + 1] = (uint8_t)(c & 0xFF);
+      }
+    }
+    lcdQueue(b, (size_t)rows * LCD_W * 2);
+  }
+  lcdFlush();
+}
+
 // sin imagen: el simbolo de radiactividad en morado sobre negro
 static void lcdDrawLogo() {
   LcdOp op("lcdDrawLogo");
@@ -3267,7 +3369,11 @@ static int16_t scLo[SCOPE_MAXPINS][300], scHi[SCOPE_MAXPINS][300];
 static inline uint16_t scSw(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }   // RGB565 con el byte alto primero
 
 static void scText(uint16_t* buf, int s0, int rows, const ScText& t) {
+#if XRT_E32
+  uint16_t c = scSw(0x3FE2);   // en la 32E todas las letras en verde fosforito
+#else
   uint16_t c = scSw(t.c);
+#endif
   int x = t.x;
   for (const char* p = t.t; *p && x < SC_W; p++, x += 6) {
     int ch = (unsigned char)*p;
@@ -3473,7 +3579,14 @@ static inline void uiFillClip(uint16_t* buf, int s0, int rows, int x, int y, int
   }
 }
 
+#if XRT_E32
+static const uint16_t UI_TEXT_GREEN = 0x3FE2;   // verde fosforito (#39FF14): todas las letras de la pantalla
+#endif
+
 static void uiText(uint16_t* buf, int s0, int rows, int x, int y, const char* t, int sc, uint16_t col) {
+#if XRT_E32
+  col = UI_TEXT_GREEN;
+#endif
   uint16_t c = scSw(col);
   if (sc < 1) sc = 1;
   if (y + 7 * sc <= s0 || y >= s0 + rows) return;
@@ -3493,13 +3606,19 @@ static int uiTextW(const char* t, int sc) {
   return n ? n * 6 * sc - sc : 0;
 }
 
+// lo que esta en la pantalla: el tactil mira esto (no lo que se esta preparando), asi un toque
+// nunca cae en un boton que aun no se ve
+static UiEl uiShown[UI_MAX];
+static int uiShownN = 0;
+
 static void lcdDrawUi() {
   LcdOp op("lcdDrawUi");
-  static UiEl els[UI_MAX];
+  UiEl* els = uiShown;
   int n;
   xSemaphoreTake(uiMtx, portMAX_DELAY);
   n = uiN;
-  memcpy(els, uiEls, sizeof(UiEl) * n);
+  memcpy(uiShown, uiEls, sizeof(UiEl) * n);
+  uiShownN = n;
   uiDirty.store(false);
   xSemaphoreGive(uiMtx);
   lcdOrient(0);
@@ -3665,15 +3784,19 @@ static void lcdTask(void*) {
           lcdSetShowing(5);
           lcdIdleSince = millis();
         } else {
+          static uint32_t lastWarn = 0;
+          if (millis() - lastWarn > 5000) {
+            lastWarn = millis();
+            Serial.printf("[X-RTbox] La pantalla no puede dibujar (RAM libre %u, bloque mayor %u)\n", (unsigned)ESP.getFreeHeap(),
+                          (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+          }
           lcdRedraw.store(true);
           ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
           continue;
         }
       }
-      if ((lcdBusUp.load() || lcdBuf[0]) && millis() - lcdIdleSince > 3000) {
-        lcdBusFree();
-        lcdBufsFree();
-      }
+      // En el maestro el bus y los buffers de la pantalla (22 KB) no se sueltan nunca: volver a pedirlos
+      // con el Bluetooth y la SD en marcha podia fallar y la pantalla se quedaba congelada.
       ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
       continue;
     }
@@ -3681,8 +3804,12 @@ static void lcdTask(void*) {
     // 4) imagen o logo
     if (lcdRedraw.exchange(false)) {
       if (lcdStart()) {
-        bool img = lcdDrawImage();
-        if (!img) lcdDrawLogo();
+        // un esclavo enseña su cadena (la foto solo si se acaba de mandar)
+        bool img = (!slaveMode.load() || lcdSlavePhoto.load()) && lcdDrawImage();
+        if (!img) {
+          if (slaveMode.load()) lcdDrawChain();
+          else lcdDrawLogo();
+        }
         lcdLight();
         lcdSetShowing(img ? 1 : 0);
         lcdStatusReq.store(true);
@@ -3819,6 +3946,7 @@ static void imgEnd() {
   MFS.remove(IMG_PATH);
   if (!MFS.rename(IMG_TMP, IMG_PATH)) { imgFail("no se pudo guardar la imagen"); return; }
   lcdWantVideo.store(false);   // se ve la foto nueva
+  lcdSlavePhoto.store(true);
 #if XRT_MASTER
   lcdShowMedia.store(true);   // hasta que se toque la pantalla
 #endif
@@ -4195,6 +4323,23 @@ static void linkWrite(const char* s, size_t n);   // en el maestro: consola del 
 #endif
 
 // X c<rx>|<tx> esclavo por cable (c-1 lo quita) · X l lista de la SD (maestro) · X d<nombre> borrar de la SD
+#if !XRT_MASTER
+static void slaveEnable() {   // configurada como esclavo (con o sin cable): se guarda y la pantalla lo enseña
+  Preferences pr;
+  if (pr.begin("xrtbox", false)) {
+    pr.putBool("slv", true);
+    pr.end();
+  }
+  slaveMode.store(true);
+  lcdSlavePhoto.store(false);
+#if XRT_LCD
+  lcdWantVideo.store(false);
+  lcdRedraw.store(true);
+  lcdWake();
+#endif
+}
+#endif
+
 static void linkCommand(const char* p, size_t len) {
   std::string s(p, len);
   if (s.empty()) return;
@@ -4221,6 +4366,7 @@ static void linkCommand(const char* p, size_t len) {
         pr.putInt("ltx", -1);
         pr.end();
       }
+      slaveEnable();
       sendCtl('K', "Esclavo: cable desactivado (sigue por Bluetooth y USB)");
       cmdInfo.store(true);
       return;
@@ -4237,6 +4383,7 @@ static void linkCommand(const char* p, size_t len) {
       pr.putInt("ltx", tx);
       pr.end();
     }
+    slaveEnable();
     sendCtl('K', "Esclavo listo: cable en RX %d y TX %d (y Bluetooth)", rx, tx);
     cmdInfo.store(true);
 #endif
@@ -4253,20 +4400,46 @@ static void linkCommand(const char* p, size_t len) {
 // ---------------------------------------------------------------------
 //  Bluetooth
 // ---------------------------------------------------------------------
+static void phoneConnected() {
+  bleMtu.store(23);
+  consoleOut.clear();
+  bleConnected.store(true);
+  Serial.println("[X-RTbox] Movil conectado");
+}
+
+static void phoneDisconnected() {
+  bleConnected.store(false);
+  bleRx.active = false;
+  Serial.println("[X-RTbox] Movil desconectado");
+}
+
 class ServerCB : public BLEServerCallbacks {
+#if XRT_MASTER
+  // El maestro tambien es cliente (se conecta a su esclavo) y esa conexion tambien llega aqui:
+  // solo cuenta la que abre el movil (en ella el maestro es periferico: link_role 1).
+  int phoneConn = -1;
+  void onConnect(BLEServer* s, esp_ble_gatts_cb_param_t* prm) override {
+    (void)s;
+    if (prm->connect.link_role != 1) return;
+    phoneConn = prm->connect.conn_id;
+    phoneConnected();
+  }
+  void onDisconnect(BLEServer* s, esp_ble_gatts_cb_param_t* prm) override {
+    (void)s;
+    if ((int)prm->disconnect.conn_id != phoneConn) return;
+    phoneConn = -1;
+    phoneDisconnected();
+  }
+#else
   void onConnect(BLEServer* s) override {
     (void)s;
-    bleMtu.store(23);
-    consoleOut.clear();
-    bleConnected.store(true);
-    Serial.println("[X-RTbox] Movil conectado");
+    phoneConnected();
   }
   void onDisconnect(BLEServer* s) override {
     (void)s;
-    bleConnected.store(false);
-    bleRx.active = false;
-    Serial.println("[X-RTbox] Movil desconectado");
+    phoneDisconnected();
   }
+#endif
 };
 
 class RxCB : public BLECharacteristicCallbacks {
@@ -4626,6 +4799,7 @@ void setup() {
     Preferences pr;
     if (pr.begin("xrtbox", true)) {
       int rx = pr.getInt("lrx", -1), tx = pr.getInt("ltx", -1);
+      slaveMode.store(pr.getBool("slv", false) || (rx >= 0 && tx >= 0));
       pr.end();
       if (rx >= 0 && tx >= 0 && linkStart(rx, tx)) Serial.printf("[X-RTbox] Esclavo: cable al maestro en RX %d y TX %d\n", rx, tx);
     }
@@ -4670,6 +4844,13 @@ void loop() {
   if (op && (int32_t)(millis() - op) > 12000) {   // con signo: op puede ir 1 ms por delante (millis() | 1)
     Serial.printf("[X-RTbox] La pantalla no responde (%s): se reinicia la placa (si se repite, arrancara sin pantalla)\n", (const char*)lcdOpName);
     bootFailRestart(BS_SCREEN);
+  }
+#endif
+#if XRT_MASTER
+  uint32_t mb = mBeat.load();
+  if (mb && (int32_t)(millis() - mb) > 20000) {   // la tarea del maestro lleva 20 s sin dar una vuelta
+    Serial.printf("[X-RTbox] El maestro se quedo bloqueado (%s): se reinicia la placa\n", (const char*)mDoing);
+    bootFailRestart(BS_MASTER);
   }
 #endif
   vTaskDelay(pdMS_TO_TICKS(1000));

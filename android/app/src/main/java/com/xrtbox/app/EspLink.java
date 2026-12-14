@@ -268,6 +268,10 @@ public class EspLink {
     private String remoteFw = null;       // version del firmware del ESP32 (null = aun no se sabe)
     private String remoteBoard = "";      // placa que dice el firmware (p. ej. waveshare_esp32c6_lcd147)
     private String remoteRole = "";       // M (maestro), S<rx>,<tx> (esclavo con cable) o vacio
+    // Para que se enlaza: desde ENLAZAR (pantalla y programas) o desde MAESTRO / ESCLAVO (solo configuracion)
+    public static final int PURPOSE_SCREEN = 0;
+    public static final int PURPOSE_MS = 1;
+    private int linkPurpose = PURPOSE_SCREEN;
     private String remoteBoot = "";       // como arranco: S<nivel>,<paso>,<motivo> (modo seguro), C<paso>,<motivo> o vacio
     private boolean bootReported;
     // imagen para la pantalla de la placa
@@ -375,6 +379,7 @@ public class EspLink {
         BluetoothManager bm = (BluetoothManager) c.getSystemService(Context.BLUETOOTH_SERVICE);
         adapter = bm != null ? bm.getAdapter() : null;
         prefs = c.getSharedPreferences("xrtbox", Context.MODE_PRIVATE);
+        linkPurpose = prefs.getInt("purpose", PURPOSE_SCREEN);
         usbManager = (UsbManager) c.getSystemService(Context.USB_SERVICE);
         IntentFilter f = new IntentFilter();
         f.addAction(ACTION_USB_PERMISSION);
@@ -1363,6 +1368,32 @@ public class EspLink {
         }
     };
 
+
+    /** Para que se va a usar el proximo enlace (lo recuerda tambien para reconectar). */
+    public void setPurpose(int p) {
+        linkPurpose = p;
+        prefs.edit().putInt("purpose", p).apply();
+    }
+
+    public int getPurpose() {
+        return linkPurpose;
+    }
+
+    /** La ESP32-32E enlazada desde ENLAZAR: solo su pantalla (fotos y videos). */
+    public boolean isScreenOnlyLink() {
+        return link == LINK_READY && BOARD_E32.equals(remoteBoard) && linkPurpose == PURPOSE_SCREEN;
+    }
+
+    /** Enlazada desde MAESTRO / ESCLAVO: solo la configuracion maestro / esclavo. */
+    public boolean isConfigLink() {
+        return link == LINK_READY && linkPurpose == PURPOSE_MS;
+    }
+
+    /** Esa direccion Bluetooth ya se vio que es una ESP32-32E (para marcarla en la lista). */
+    public boolean isKnownE32(String address) {
+        return address != null && prefs.getStringSet("e32", new java.util.HashSet<String>()).contains(address);
+    }
+
     /** Enlaza con el ESP32 conectado por USB (hace falta el permiso). */
     public void connectUsb(final UsbDevice d) {
         if (flashing) return;
@@ -1600,6 +1631,7 @@ public class EspLink {
             case 6: return "tareas";
             case 7: return "primer minuto en marcha";
             case 8: return "programa guardado";
+            case 9: return "maestro (enlace con el esclavo)";
             case 100: return "funcionando";
             default: return "desconocido";
         }
@@ -2282,6 +2314,12 @@ public class EspLink {
                 }
                 remoteRole = p.length > 6 ? p[6].trim() : "";
                 remoteBoot = p.length > 7 ? p[7].trim() : "";
+                if (BOARD_E32.equals(remoteBoard) && transport == TRANSPORT_BLE && device != null && !isKnownE32(device.getAddress())) {
+                    java.util.Set<String> e32 = new java.util.HashSet<>(prefs.getStringSet("e32", new java.util.HashSet<String>()));
+                    e32.add(device.getAddress());
+                    prefs.edit().putStringSet("e32", e32).apply();
+                    notifyDevices();
+                }
                 if (!bootReported && !remoteBoot.isEmpty()) {
                     bootReported = true;
                     reportBoot(remoteBoot);
