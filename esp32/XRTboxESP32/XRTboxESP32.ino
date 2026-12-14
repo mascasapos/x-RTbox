@@ -163,8 +163,12 @@
 #include <BLE2902.h>
 #define XRTBOX_ADD_2902 1
 
-// El interprete corre en su propia tarea con una pila grande.
+// El interprete corre en su propia tarea con una pila grande (si no hay RAM, se prueba con 24 KB).
+#if defined(XRTBOX_E32R28T)
+static const uint32_t VM_STACK = 32 * 1024;   // el maestro tiene pantalla, SD y Bluetooth en un ESP32 clasico
+#else
 static const uint32_t VM_STACK = 40 * 1024;
+#endif
 #ifndef ARDUINO_RUNNING_CORE
 #define ARDUINO_RUNNING_CORE 0
 #endif
@@ -2698,7 +2702,12 @@ static uint8_t lcdMadH() {
 }
 static const uint32_t LCD_SPI_HZ = 40000000;
 static const int LCD_NBUF = 3;
+#if XRT_E32
+// el ESP32 clasico va justo de RAM (con Bluetooth): 16 lineas en vertical, 12 en horizontal (3 x 7,5 KB)
+static const size_t LCD_BUFSZ = LCD_W * 16 * 2;
+#else
 static const size_t LCD_BUFSZ = LCD_W * 32 * 2;   // 32 lineas en vertical, 17 en horizontal
+#endif
 static const size_t XRV_HDR = 20;
 static const uint32_t XRV_MAXFRAME = 60000;
 
@@ -3110,18 +3119,23 @@ static int vidDraw(JPEGDRAW* d) {
   if (vidScale == 1) {
     memcpy(b, vidRow, (size_t)rows * w * 2);
     lcdQueue(b, (size_t)rows * w * 2);
-  } else {   // cada pixel se convierte en 2x2
-    uint32_t* o = (uint32_t*)b;
-    for (int r = 0; r < rows; r++) {
-      const uint16_t* s = vidRow + r * w;
-      uint32_t* line = o + (size_t)r * 2 * w;
-      for (int i = 0; i < w; i++) {
-        uint32_t p = s[i];
-        line[i] = p | (p << 16);
+  } else {   // cada pixel se convierte en 2x2 (en trozos, si el buffer no da para las 32 lineas)
+    const int per = (int)(LCD_BUFSZ / ((size_t)w * 8));   // filas del video por buffer
+    for (int r0 = 0; r0 < rows; r0 += per) {
+      int n = rows - r0 < per ? rows - r0 : per;
+      if (r0) b = lcdNextBuf();
+      uint32_t* o = (uint32_t*)b;
+      for (int r = 0; r < n; r++) {
+        const uint16_t* s = vidRow + (r0 + r) * w;
+        uint32_t* line = o + (size_t)r * 2 * w;
+        for (int i = 0; i < w; i++) {
+          uint32_t p = s[i];
+          line[i] = p | (p << 16);
+        }
+        memcpy(line + w, line, (size_t)w * 4);
       }
-      memcpy(line + w, line, (size_t)w * 4);
+      lcdQueue(b, (size_t)n * 2 * w * 4);
     }
-    lcdQueue(b, (size_t)rows * 2 * w * 4);
   }
   return 1;
 }
