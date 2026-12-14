@@ -382,6 +382,9 @@ static bool bootSkip(int s) {
 #ifdef XRT_TEST_SKIP_BLE   // solo para probar el arranque en el emulador (QEMU no tiene Bluetooth)
   if (s == BS_BLE) return true;
 #endif
+#ifdef XRT_TEST_SKIP_SD    // ni el SPI de la tarjeta SD
+  if (s == BS_PERIPH) return true;
+#endif
   if (bootSafeLevel >= 2) return s == BS_PERIPH || s == BS_BLE || s == BS_SCREEN || s == BS_PROGRAM;
   if (bootSafeLevel == 1) return s == BS_PROGRAM || s == bootCrashStage;
   return false;

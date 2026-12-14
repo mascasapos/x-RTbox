@@ -27,6 +27,7 @@ jobs:
                 --additional-urls "$URL" --build-property "compiler.cpp.extra_flags=$2" esp32/XRTboxESP32 | tail -3; }
           b e32 "-DXRTBOX_E32R28T=1"
           b e32noble "-DXRTBOX_E32R28T=1 -DXRT_TEST_SKIP_BLE=1"
+          b e32nosd "-DXRTBOX_E32R28T=1 -DXRT_TEST_SKIP_BLE=1 -DXRT_TEST_SKIP_SD=1"
           b esp32 ""
           ls -la build/*/*.merged.bin
 
@@ -43,8 +44,8 @@ jobs:
 
       - name: Arrancar en QEMU
         run: |
-          for v in e32noble e32 esp32; do
-            python3 herramientas/qemu_arranque.py "$QEMU" build/$v/XRTboxESP32.ino.merged.bin build/$v/XRTboxESP32.ino.elf "$A2L" $v 75 || true
+          for v in e32nosd e32noble esp32; do
+            python3 herramientas/qemu_arranque.py "$QEMU" build/$v/XRTboxESP32.ino.merged.bin build/$v/XRTboxESP32.ino.elf "$A2L" $v 100 || true
           done
           grep -h RESULTADO qemu-*.log /dev/null || true
 
