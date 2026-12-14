@@ -118,6 +118,15 @@ public class EspLink {
 
         /** Lista de programas de la tarjeta SD del maestro (ESP32-32E). */
         void onMasterLibrary(LibraryInfo info);
+
+        /** Fin de "BORRAR FIRMWARE". */
+        void onEraseFinished(boolean ok, String message);
+
+        /** La placa del USB no contesta: que se sabe (diagnosis) y lo ultimo que dijo (log, puede estar vacio). */
+        void onUsbNoAnswer(String diagnosis, String log);
+
+        /** La placa arranco en MODO SEGURO (se reinicio sola al arrancar): explicacion para el usuario. */
+        void onBoardSafeMode(String text);
     }
 
     /** Programas en la SD del maestro (mensajes x del firmware). */
@@ -259,6 +268,8 @@ public class EspLink {
     private String remoteFw = null;       // version del firmware del ESP32 (null = aun no se sabe)
     private String remoteBoard = "";      // placa que dice el firmware (p. ej. waveshare_esp32c6_lcd147)
     private String remoteRole = "";       // M (maestro), S<rx>,<tx> (esclavo con cable) o vacio
+    private String remoteBoot = "";       // como arranco: S<nivel>,<paso>,<motivo> (modo seguro), C<paso>,<motivo> o vacio
+    private boolean bootReported;
     // imagen para la pantalla de la placa
     private boolean imageSending = false;
     private int imageFrames = 0;
@@ -349,9 +360,13 @@ public class EspLink {
     private UsbFraming.Parser usbParser;
     private int helloTries;
     private UsbPermissionCallback pendingPermission;
+    // lo que dice la placa mientras se intenta enlazar por USB (para explicar por que no contesta)
+    private final StringBuilder usbBootLog = new StringBuilder();
+    private boolean usbResetTried;
 
     // instalacion de firmware
     private boolean flashing;
+    private boolean erasing;
     private int flashPercent;
     private String flashStep = "";
 
@@ -519,7 +534,7 @@ public class EspLink {
     // ------------------------------------------------------------------
     private void computeBusy() {
         String b = null;
-        if (flashing) b = "INSTALANDO FIRMWARE " + flashPercent + "%";
+        if (flashing) b = (erasing ? "BORRANDO FIRMWARE " : "INSTALANDO FIRMWARE ") + flashPercent + "%";
         else if (sending) b = "CARGANDO PROGRAMA";
         else if (imageSending) b = "ENVIANDO IMAGEN " + imagePercent + "%";
         else if (videoSending) b = "ENVIANDO VÍDEO " + videoPercent + "%";
@@ -685,6 +700,8 @@ public class EspLink {
         remoteUsbRx = 0;
         remoteBoard = "";
         remoteRole = "";
+        remoteBoot = "";
+        bootReported = false;
         screenStatus = null;
         fwWarned = false;
         main.removeCallbacks(connectTimeout);
@@ -760,6 +777,8 @@ public class EspLink {
         remoteUsbRx = 0;
         remoteBoard = "";
         remoteRole = "";
+        remoteBoot = "";
+        bootReported = false;
         screenStatus = null;
         fwWarned = false;
     }
@@ -1233,19 +1252,107 @@ public class EspLink {
         @Override
         public void run() {
             if (transport != TRANSPORT_USB || link != LINK_CONNECTING || usb == null) return;
-            if (helloTries++ >= 7) {
+            // si el firmware X-RTbox esta arrancando (la primera vez prepara la memoria) se le espera hasta ~20 s
+            int limit = usbBootLog.indexOf("[X-RTbox]") >= 0 ? 24 : 8;
+            if (helloTries++ >= limit) {
+                final UsbSerial port = usb;
+                if (!usbResetTried && !port.isNativeUsb()) {
+                    // no contesta: se reinicia la placa (EN) para que arranque y ver que dice
+                    usbResetTried = true;
+                    helloTries = 0;
+                    usbBootLog.setLength(0);
+                    appendLine("» No contesta: se reinicia la placa para ver qué dice al arrancar...", KIND_SYS);
+                    usbWriter.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                port.setLines(false, true);    // EN a 0 (IO0 libre): reinicio normal
+                                Thread.sleep(150);
+                                port.setLines(false, false);
+                            } catch (Exception e) {
+                                // sin auto-reset: se sigue esperando
+                            }
+                        }
+                    });
+                    main.postDelayed(this, 1500);
+                    return;
+                }
+                final String log = usbBootLog.toString();
+                final String diag = diagnoseBootLog(log, port.isNativeUsb());
                 closeUsb();
                 link = LINK_IDLE;
                 computeBusy();
                 notifyLink();
-                appendLine("» El ESP32 del USB no responde", KIND_ERR);
-                notifyMessage("No se detecta el firmware X-RTbox en el ESP32 del USB. Pulsa INSTALAR FIRMWARE BLUETOOTH para instalarlo.");
+                appendLine("» El ESP32 del USB no responde: " + diag, KIND_ERR);
+                final String tail = lastLines(log, 28);
+                for (Listener l : new ArrayList<>(listeners)) l.onUsbNoAnswer(diag, tail);
                 return;
             }
             writeUsbRaw(UsbFraming.encode('I', new byte[0]));
             main.postDelayed(this, 900);
         }
     };
+
+    static String lastLines(String log, int n) {
+        String t = log == null ? "" : log.replace("\r", "").trim();
+        if (t.isEmpty()) return "";
+        String[] ls = t.split("\n");
+        StringBuilder b = new StringBuilder();
+        for (int i = Math.max(0, ls.length - n); i < ls.length; i++) {
+            String x = ls[i];
+            if (x.length() > 120) x = x.substring(0, 120) + "…";
+            if (b.length() > 0) b.append('\n');
+            b.append(x);
+        }
+        return b.toString();
+    }
+
+    private static int count(String s, String what) {
+        int n = 0;
+        for (int i = s.indexOf(what); i >= 0; i = s.indexOf(what, i + what.length())) n++;
+        return n;
+    }
+
+    /** Explica, con lo que dijo la placa al arrancar, por que no contesta. */
+    static String diagnoseBootLog(String log, boolean nativeUsb) {
+        String l = log == null ? "" : log;
+        if (l.contains("Brownout") || l.contains("BROWNOUT")) {
+            return "A la placa le falta corriente: se apaga sola al arrancar. Prueba con otro cable USB-C o aliméntala con un cargador de 5 V y enlázala por Bluetooth.";
+        }
+        if (l.contains("waiting for download") || l.contains("DOWNLOAD")) {
+            return "La placa está en modo programación (como si BOOT estuviera pulsado). Suelta BOOT y pulsa RST/EN; si sigue igual, pulsa INSTALAR FIRMWARE.";
+        }
+        if (l.contains("Guru Meditation") || l.contains("abort()") || l.contains("Backtrace:") || l.contains("panic'ed")
+                || l.contains("assert failed") || count(l, "rst:") >= 2) {
+            return "El firmware de la placa se cuelga al arrancar y se reinicia una y otra vez. Pulsa BORRAR FIRMWARE y luego INSTALAR FIRMWARE; "
+                    + "si vuelve a pasar, mándame el texto de abajo.";
+        }
+        if (l.contains("invalid header") || l.contains("flash read err") || l.contains("No bootable")
+                || (l.contains("image") && l.contains("invalid"))) {
+            return "La memoria de la placa no tiene ningún firmware que arranque (está vacía o dañada). Pulsa INSTALAR FIRMWARE.";
+        }
+        if (l.contains("[X-RTbox]")) {
+            return "El firmware X-RTbox arranca pero no termina de contestar. Pulsa BORRAR FIRMWARE y vuelve a instalarlo; si sigue igual, mándame el texto de abajo.";
+        }
+        if (l.contains("rst:") || l.contains("ESP-ROM") || l.contains("ets ")) {
+            return "La placa arranca, pero con otro programa (no el firmware X-RTbox). Pulsa INSTALAR FIRMWARE.";
+        }
+        String t = l.trim();
+        if (!t.isEmpty()) {
+            int bad = 0;
+            for (int i = 0; i < t.length(); i++) {
+                char c = t.charAt(i);
+                if (c == '\uFFFD' || (c < 32 && c != '\n' && c != '\t')) bad++;
+            }
+            if (bad * 3 > t.length()) return "Llegan datos que no se entienden: la placa tiene otro programa (no X-RTbox). Pulsa INSTALAR FIRMWARE.";
+            return "La placa tiene otro programa (no el firmware X-RTbox). Pulsa INSTALAR FIRMWARE.";
+        }
+        if (nativeUsb) {
+            return "No contesta nada. Si acabas de instalar, espera unos segundos y vuelve a pulsar USB-C; si sigue igual, pulsa INSTALAR FIRMWARE.";
+        }
+        return "No llega nada de la placa. Comprueba que está encendida y el cable (algunos solo cargan); si sigue igual, "
+                + "mantén pulsado BOOT, pulsa y suelta RST y pulsa INSTALAR FIRMWARE.";
+    }
 
     private final Runnable usbPing = new Runnable() {
         @Override
@@ -1273,8 +1380,12 @@ public class EspLink {
         remoteUsbRx = 0;
         remoteBoard = "";
         remoteRole = "";
+        remoteBoot = "";
+        bootReported = false;
         screenStatus = null;
         fwWarned = false;
+        usbBootLog.setLength(0);
+        usbResetTried = false;
         appendLine("» Conectando por USB-C (" + deviceName + ")...", KIND_SYS);
         computeBusy();
         notifyLink();
@@ -1296,7 +1407,12 @@ public class EspLink {
         usbParser = new UsbFraming.Parser(new UsbFraming.Sink() {
             @Override
             public void onText(byte[] data) {
-                appendConsole(decodeStream(data).replace("\r", ""), KIND_OUT);
+                String t = decodeStream(data).replace("\r", "");
+                if (link == LINK_CONNECTING) {
+                    usbBootLog.append(t);
+                    if (usbBootLog.length() > 12000) usbBootLog.delete(0, usbBootLog.length() - 8000);
+                }
+                appendConsole(t, KIND_OUT);
             }
 
             @Override
@@ -1387,6 +1503,7 @@ public class EspLink {
             remoteUsbRx = 0;
             remoteBoard = "";
             remoteRole = "";
+            remoteBoot = "";
             screenStatus = null;
             fwWarned = false;
         }
@@ -1460,6 +1577,90 @@ public class EspLink {
     public void configureSlave(int rx, int tx) {
         if (link != LINK_READY) return;
         enqueue(("Xc" + rx + "|" + tx).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Reinicio normal de la placa enlazada (sale del MODO SEGURO). */
+    public void restartBoard() {
+        if (link != LINK_READY) return;
+        appendLine("» Reiniciando la placa...", KIND_SYS);
+        enqueue("Xr".getBytes(StandardCharsets.UTF_8));
+    }
+
+    public boolean isSafeMode() {
+        return link == LINK_READY && remoteBoot.startsWith("S");
+    }
+
+    static String bootStageName(int s, boolean master) {
+        switch (s) {
+            case 1: return "inicio";
+            case 2: return "memoria interna";
+            case 3: return master ? "tarjeta SD y táctil" : "cable del maestro";
+            case 4: return "Bluetooth";
+            case 5: return "pantalla";
+            case 6: return "tareas";
+            case 7: return "primer minuto en marcha";
+            case 8: return "programa guardado";
+            case 100: return "funcionando";
+            default: return "desconocido";
+        }
+    }
+
+    static String bootReasonName(int r) {
+        switch (r) {
+            case 4: return "fallo del firmware";
+            case 5:
+            case 6:
+            case 7: return "se quedó bloqueada";
+            case 9: return "le faltó corriente";
+            default: return "reinicio (" + r + ")";
+        }
+    }
+
+    /** Texto para el usuario a partir del campo de arranque de la trama T ("" si no hay nada que contar). */
+    static String bootReportText(String f, boolean master) {
+        try {
+            if (f.startsWith("S")) {
+                String[] q = f.substring(1).split(",");
+                int level = Integer.parseInt(q[0]), stage = Integer.parseInt(q[1]), reason = Integer.parseInt(q[2]);
+                StringBuilder b = new StringBuilder();
+                b.append("La placa se ha reiniciado sola varias veces mientras arrancaba (")
+                        .append(bootReasonName(reason)).append(", en el paso: ").append(bootStageName(stage, master)).append(").\n\n");
+                if (level >= 2) {
+                    b.append("Para que puedas verla ha arrancado solo con el USB: sin Bluetooth, sin pantalla, sin tarjeta SD y sin ejecutar el programa guardado.");
+                } else {
+                    b.append("Para que puedas verla ha arrancado sin ese paso y sin ejecutar el programa guardado.");
+                }
+                b.append("\n\nREINICIAR NORMAL lo vuelve a intentar. Si se repite, pulsa BORRAR FIRMWARE y vuelve a instalarlo");
+                if (reason == 9) b.append(", y prueba con otro cable o un cargador (le falta corriente)");
+                if (stage == 8) b.append(", o manda otro programa: el guardado es el que la cuelga");
+                b.append('.');
+                return b.toString();
+            }
+            if (f.startsWith("C")) {
+                String[] q = f.substring(1).split(",");
+                int stage = Integer.parseInt(q[0]), reason = Integer.parseInt(q[1]);
+                return "La placa se reinició sola (" + bootReasonName(reason) + ", en: " + bootStageName(stage, master) + "). Ya funciona.";
+            }
+        } catch (RuntimeException e) {
+            // campo raro: no se cuenta nada
+        }
+        return "";
+    }
+
+    private void reportBoot(String f) {
+        final String text = bootReportText(f, BOARD_E32.equals(remoteBoard));
+        if (text.isEmpty()) return;
+        if (f.startsWith("S")) {
+            appendLine("⚠ MODO SEGURO: " + text.replace("\n\n", " "), KIND_ERR);
+            main.post(new Runnable() {
+                @Override
+                public void run() {
+                    for (Listener l : new ArrayList<>(listeners)) l.onBoardSafeMode(text);
+                }
+            });
+        } else {
+            appendLine("⚠ " + text, KIND_SYS);
+        }
     }
 
     /** Pide al maestro la lista de programas de su SD (llega en onMasterLibrary). */
@@ -1944,6 +2145,68 @@ public class EspLink {
         }, "xrtbox-flash").start();
     }
 
+    /** BORRAR FIRMWARE: deja la placa vacia (cualquier chip, por USB). */
+    public void eraseFirmware(final UsbDevice d) {
+        if (flashing) return;
+        stopScan();
+        if (transport == TRANSPORT_USB) disconnect();
+        flashing = true;
+        erasing = true;
+        flashPercent = 0;
+        flashStep = "Preparando...";
+        appendLine("» Borrando el firmware de la placa por USB-C (" + UsbSerial.describe(d) + ")...", KIND_SYS);
+        computeBusy();
+        notifyLink();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                UsbSerial port = new UsbSerial(d);
+                boolean ok = false;
+                String msg;
+                try {
+                    port.open(usbManager);
+                    port.setBaud(115200);
+                    EspFlasher f = new EspFlasher(port, new EspFlasher.Progress() {
+                        @Override
+                        public void onProgress(final String message, final int percent) {
+                            main.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    flashStep = message;
+                                    flashPercent = percent;
+                                    computeBusy();
+                                    notifyLink();
+                                }
+                            });
+                        }
+                    });
+                    String chip = f.eraseAll();
+                    ok = true;
+                    msg = "Firmware borrado: tu " + chip + " está vacío (sin firmware, programas ni ajustes). "
+                            + "No hará nada hasta que vuelvas a instalar un firmware.";
+                } catch (IOException e) {
+                    msg = e.getMessage() != null ? e.getMessage() : "Error al borrar el firmware";
+                } finally {
+                    port.close();
+                }
+                final boolean fok = ok;
+                final String fmsg = msg;
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        flashing = false;
+                        erasing = false;
+                        flashStep = "";
+                        appendLine((fok ? "✔ " : "✖ ") + fmsg, fok ? KIND_OK : KIND_ERR);
+                        computeBusy();
+                        notifyLink();
+                        for (Listener l : new ArrayList<>(listeners)) l.onEraseFinished(fok, fmsg);
+                    }
+                });
+            }
+        }, "xrtbox-erase").start();
+    }
+
     // ------------------------------------------------------------------
     //  Mensajes del ESP32
     // ------------------------------------------------------------------
@@ -2018,6 +2281,11 @@ public class EspLink {
                     remoteUsbRx = 0;
                 }
                 remoteRole = p.length > 6 ? p[6].trim() : "";
+                remoteBoot = p.length > 7 ? p[7].trim() : "";
+                if (!bootReported && !remoteBoot.isEmpty()) {
+                    bootReported = true;
+                    reportBoot(remoteBoot);
+                }
                 if (commandPending) {
                     commandPending = false;
                     main.removeCallbacks(commandTimeout);

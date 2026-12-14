@@ -35,6 +35,7 @@ public class EspFlasher {
     }
 
     // ordenes del cargador ROM
+    private static final int CMD_FLASH_BEGIN = 0x02;
     private static final int CMD_SYNC = 0x08;
     private static final int CMD_READ_REG = 0x0A;
     private static final int CMD_SPI_SET_PARAMS = 0x0B;
@@ -47,6 +48,8 @@ public class EspFlasher {
     private static final int BLOCK = 0x400;
     private static final int MAGIC_REG = 0x40001000;
     public static final int FAST_BAUD = 460800;
+    /** Lo que borra "BORRAR FIRMWARE": los 4 MB del principio (arranque, particiones, firmware, programas y ajustes). */
+    public static final int ERASE_SIZE = 4 * 1024 * 1024;
 
     /** Chips conocidos. asset = nombre del firmware, null si no se puede instalar. */
     public static final class Chip {
@@ -107,6 +110,69 @@ public class EspFlasher {
             io.setBaud(115200);
             return runOnce(source, false);
         }
+    }
+
+    /**
+     * Deja la placa vacia: borra la memoria con el cargador de la ROM (funciona aunque
+     * el firmware que tenga se cuelgue). Sirve con cualquier chip. Devuelve su nombre.
+     */
+    public String eraseAll() throws IOException {
+        report("Poniendo el ESP32 en modo programación...", 0);
+        connect();
+        Chip chip = detectChip();
+        report("Detectado " + chip.name, 3);
+        check("preparar la memoria", CMD_SPI_ATTACH, new byte[8], 0, 3000);
+        ByteArrayOutputStream p = new ByteArrayOutputStream();
+        le32(p, 0);
+        le32(p, ERASE_SIZE);
+        le32(p, 64 * 1024);
+        le32(p, 4 * 1024);
+        le32(p, 256);
+        le32(p, 0xFFFF);
+        check("configurar la memoria", CMD_SPI_SET_PARAMS, p.toByteArray(), 0, 3000);
+        // FLASH_BEGIN sin bloques: la ROM borra la zona y no espera datos
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        le32(b, ERASE_SIZE);
+        le32(b, 0);
+        le32(b, BLOCK);
+        le32(b, 0);
+        if (chip.encryptedFlag) le32(b, 0);
+        final String what = "Borrando la memoria del " + chip.name + " (hasta un minuto)...";
+        report(what, 5);
+        // la ROM no avisa de como va: el porcentaje avanza con el tiempo (suele tardar 10-40 s)
+        final long t0 = System.currentTimeMillis();
+        final boolean[] done = {false};
+        Thread ticker = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (true) {
+                    synchronized (done) {
+                        if (done[0]) return;
+                        try {
+                            done.wait(700);
+                        } catch (InterruptedException e) {
+                            return;
+                        }
+                        if (done[0]) return;
+                    }
+                    long el = System.currentTimeMillis() - t0;
+                    report(what, (int) Math.min(95, 5 + el * 90 / 40000));
+                }
+            }
+        }, "xrtbox-erase-progress");
+        ticker.start();
+        try {
+            check("borrar la memoria", CMD_FLASH_BEGIN, b.toByteArray(), 0, 160000);
+        } finally {
+            synchronized (done) {
+                done[0] = true;
+                done.notifyAll();
+            }
+        }
+        report("Reiniciando el ESP32...", 98);
+        hardReset();
+        report("Memoria borrada", 100);
+        return chip.name;
     }
 
     private String runOnce(ImageSource source, boolean fast) throws IOException {

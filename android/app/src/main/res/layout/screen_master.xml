@@ -95,6 +95,14 @@
                 android:text="CABLE DEL ESCLAVO (PINES)"
                 android:visibility="gone" />
 
+            <Button
+                android:id="@+id/btnEraseBoard"
+                style="@style/SmallButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="@string/erase" />
+
             <LinearLayout
                 android:id="@+id/sdPanel"
                 android:layout_width="match_parent"

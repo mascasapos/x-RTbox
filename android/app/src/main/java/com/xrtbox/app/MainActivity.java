@@ -911,6 +911,12 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 });
             }
         });
+        content.findViewById(R.id.btnErase).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                eraseWithUsb();
+            }
+        });
         btnReconnect.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -961,6 +967,8 @@ public class MainActivity extends Activity implements EspLink.Listener {
         setUsable(btnScan, !flashing);
         setUsable(btnUsb, !flashing);
         setUsable(btnFlash, !flashing);
+        View be = content.findViewById(R.id.btnErase);
+        if (be != null) setUsable(be, !flashing);
         btnDisconnect.setVisibility(st == EspLink.LINK_IDLE || flashing ? View.GONE : View.VISIBLE);
         String last = ble.getLastAddress();
         boolean showReconnect = last != null && st == EspLink.LINK_IDLE && !flashing;
@@ -1515,6 +1523,112 @@ public class MainActivity extends Activity implements EspLink.Listener {
     @Override
     public void onLinkMessage(String message) {
         if (!isFinishing()) toast(message);
+    }
+
+    /** BORRAR FIRMWARE: elige la placa del USB y pide confirmacion. */
+    private void eraseWithUsb() {
+        withUsbDevice(new UsbAction() {
+            @Override
+            public void run(final UsbDevice dev) {
+                dialog().setTitle("¿Borrar el firmware?")
+                        .setMessage("Se borra todo lo que tiene la placa conectada al USB-C (" + UsbSerial.describe(dev) + "): "
+                                + "el firmware, el programa guardado y los ajustes (calibración, pines del cable...). "
+                                + "Los programas de tu almacén y de la tarjeta SD no se tocan.\n\n"
+                                + "La placa se queda vacía hasta que vuelvas a instalar un firmware. "
+                                + "Sirve para recuperar una placa que no arranca o no se deja enlazar.\n\n"
+                                + "Si no entra en modo programación: mantén pulsado BOOT, pulsa y suelta RST (o EN) y suelta BOOT.")
+                        .setPositiveButton("BORRAR", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface d, int w) {
+                                pendingSlave = null;
+                                pendingMasterLink = false;
+                                ble.eraseFirmware(dev);
+                            }
+                        })
+                        .setNegativeButton("CANCELAR", null)
+                        .show();
+            }
+        });
+    }
+
+    private void installWithUsb() {
+        withUsbDevice(new UsbAction() {
+            @Override
+            public void run(UsbDevice dev) {
+                confirmFlash(dev);
+            }
+        });
+    }
+
+    @Override
+    public void onEraseFinished(boolean ok, String message) {
+        if (isFinishing() || isDestroyed()) return;
+        AlertDialog.Builder b = dialog().setTitle(ok ? "Placa vacía" : "No se pudo borrar");
+        if (ok) {
+            b.setMessage(message + "\n\n¿Instalar ahora el firmware X-RTbox?")
+                    .setPositiveButton("INSTALAR", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int w) {
+                            installWithUsb();
+                        }
+                    })
+                    .setNegativeButton("AHORA NO", null);
+        } else {
+            b.setMessage(message).setPositiveButton("OK", null);
+        }
+        b.show();
+    }
+
+    @Override
+    public void onUsbNoAnswer(String diagnosis, final String log) {
+        if (isFinishing() || isDestroyed()) return;
+        String msg = diagnosis + (log.isEmpty() ? "\n\n(La placa no ha dicho nada por el USB.)" : "\n\nLo último que ha dicho la placa:\n\n" + log);
+        final boolean eraseFirst = diagnosis.contains("Pulsa BORRAR");
+        AlertDialog.Builder b = dialog().setTitle("La placa no contesta")
+                .setMessage(msg)
+                .setPositiveButton(eraseFirst ? "BORRAR FIRMWARE" : "INSTALAR FIRMWARE", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        if (eraseFirst) eraseWithUsb();
+                        else installWithUsb();
+                    }
+                })
+                .setNegativeButton("CERRAR", null);
+        if (!log.isEmpty()) {
+            b.setNeutralButton("COPIAR TEXTO", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface d, int w) {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) {
+                        cm.setPrimaryClip(ClipData.newPlainText("X-RTbox", log));
+                        toast("Copiado: pégalo en el chat para ver qué le pasa");
+                    }
+                }
+            });
+        }
+        b.show();
+    }
+
+    @Override
+    public void onBoardSafeMode(String text) {
+        if (isFinishing() || isDestroyed()) return;
+        refreshMaster();
+        dialog().setTitle("⚠ La placa está en MODO SEGURO")
+                .setMessage(text)
+                .setPositiveButton("REINICIAR NORMAL", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        ble.restartBoard();
+                    }
+                })
+                .setNeutralButton("BORRAR FIRMWARE", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        eraseWithUsb();
+                    }
+                })
+                .setNegativeButton("CERRAR", null)
+                .show();
     }
 
     @Override
@@ -2358,6 +2472,12 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 installSlave();
             }
         });
+        content.findViewById(R.id.btnEraseBoard).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                eraseWithUsb();
+            }
+        });
         content.findViewById(R.id.btnSlavePins).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -2412,6 +2532,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 b.append("ESCLAVO por cable (RX ").append(pr[0]).append(", TX ").append(pr.length > 1 ? pr[1] : "?").append(") y por Bluetooth");
             } else if (ble.isFirmwareOutdated()) b.append("—");
             else b.append("ESCLAVO solo por Bluetooth (sin cable). Pulsa CABLE DEL ESCLAVO para usar el cable.");
+            if (ble.isSafeMode()) b.append("\n⚠ Está en MODO SEGURO (se reinició sola al arrancar): mira la consola, o reiníciala.");
         }
         info.setText(b);
         boolean master = ble.isMaster();

@@ -46,4 +46,6 @@
     <string name="scope_lcd_open">Osciloscopio en la pantalla de la placa</string>
     <string name="title_scope_lcd">OSC. EN LA PLACA</string>
     <string name="scope_lcd_hint">◀ ▶ tiempo por división · ▲ ▼ tensión por división · elige arriba qué pin se ve en la placa</string>
+    <string name="erase">🧹 BORRAR FIRMWARE (DEJAR LA PLACA VACÍA)</string>
+    <string name="erase_hint">Para cualquier placa conectada al USB-C: borra el firmware, los programas y los ajustes. Sirve para recuperar una placa que no arranca o no se deja enlazar; después vuelve a instalar.</string>
 </resources>

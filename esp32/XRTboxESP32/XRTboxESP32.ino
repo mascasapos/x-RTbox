@@ -34,6 +34,8 @@
 #include "soc/soc_caps.h"
 #include "driver/gpio.h"
 #include "esp_system.h"
+#include "esp_attr.h"        // RTC_NOINIT_ATTR (arranque vigilado)
+#include "esp_heap_caps.h"
 #if __has_include("esp_random.h")
 #include "esp_random.h"
 #endif
@@ -183,6 +185,115 @@ static const int SAFE_BOOT_PIN = 9;     // boton BOOT
 #else
 static const int SAFE_BOOT_PIN = 0;     // boton BOOT
 #endif
+
+// ---------------------------------------------------------------------
+//  Arranque vigilado. Se apunta en la memoria RTC (sobrevive a los reinicios por
+//  fallo, no a quitar la corriente) por que paso va el arranque. Si la placa se
+//  reinicia sola mientras arranca, al volver se sabe donde fue; con dos fallos
+//  seguidos arranca en MODO SEGURO (se salta ese paso y el programa guardado) y
+//  con tres, solo con el USB: asi la app siempre puede verla, decir que paso y
+//  borrarla o reinstalarla. Se sale con un reinicio normal (EN, cable o la app).
+// ---------------------------------------------------------------------
+enum { BS_NONE = 0, BS_START = 1, BS_FS = 2, BS_PERIPH = 3, BS_BLE = 4, BS_SCREEN = 5, BS_TASKS = 6,
+       BS_RUNNING = 7, BS_PROGRAM = 8, BS_STABLE = 100 };
+RTC_NOINIT_ATTR static uint32_t rtcBootMagic;
+RTC_NOINIT_ATTR static uint32_t rtcBootStage;
+RTC_NOINIT_ATTR static uint32_t rtcBootFails;
+static const uint32_t BOOT_MAGIC = 0x58524233;
+static int bootCrashStage = 0;     // paso en el que se cayo el arranque anterior (0: no se cayo)
+static int bootReason = 0;         // esp_reset_reason() de este arranque
+static int bootSafeLevel = 0;      // 0 normal, 1 sin el paso que fallo ni el programa, 2 solo USB
+static bool bootStableMarked = false;
+static bool bleStackUp = false;    // el Bluetooth arranco (en modo seguro puede que no)
+
+static const char* bootStageName(int s) {
+  switch (s) {
+    case BS_START: return "inicio";
+    case BS_FS: return "memoria interna";
+#if XRT_MASTER
+    case BS_PERIPH: return "tarjeta SD y tactil";
+#else
+    case BS_PERIPH: return "cable del maestro";
+#endif
+    case BS_BLE: return "Bluetooth";
+    case BS_SCREEN: return "pantalla";
+    case BS_TASKS: return "tareas";
+    case BS_RUNNING: return "en marcha (primer minuto)";
+    case BS_PROGRAM: return "programa guardado";
+    case BS_STABLE: return "en marcha";
+    default: return "?";
+  }
+}
+
+static bool bootIsCrash(int r) {
+  return r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT || r == ESP_RST_BROWNOUT;
+}
+
+static const char* bootReasonName(int r) {
+  switch (r) {
+    case ESP_RST_PANIC: return "fallo del firmware";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "se quedo bloqueada";
+    case ESP_RST_BROWNOUT: return "le falto corriente";
+    default: return "reinicio";
+  }
+}
+
+static void bootSet(int s) {
+  rtcBootStage = (uint32_t)s;
+#ifdef XRT_SIM_HOOKS
+  simBootStage(s);
+#endif
+}
+static int bootGet() { return (int)rtcBootStage; }
+
+// true si en este arranque hay que saltarse ese paso
+static bool bootSkip(int s) {
+#ifdef XRT_TEST_SKIP_BLE   // solo para probar el arranque en el emulador (QEMU no tiene Bluetooth)
+  if (s == BS_BLE) return true;
+#endif
+  if (bootSafeLevel >= 2) return s == BS_PERIPH || s == BS_BLE || s == BS_SCREEN || s == BS_PROGRAM;
+  if (bootSafeLevel == 1) return s == BS_PROGRAM || s == bootCrashStage;
+  return false;
+}
+
+static void bootBegin() {
+  bootReason = (int)esp_reset_reason();
+  if (rtcBootMagic != BOOT_MAGIC) {
+    rtcBootMagic = BOOT_MAGIC;
+    rtcBootFails = 0;
+    rtcBootStage = BS_NONE;
+  }
+  if (bootIsCrash(bootReason)) {
+    bootCrashStage = (int)rtcBootStage;
+    if (bootCrashStage == BS_STABLE || bootCrashStage == BS_NONE) rtcBootFails = 0;   // ya iba bien: no es del arranque
+    else rtcBootFails++;
+  } else {
+    rtcBootFails = 0;
+  }
+  bootSafeLevel = rtcBootFails >= 3 ? 2 : (rtcBootFails >= 2 ? 1 : 0);
+  rtcBootStage = BS_START;
+}
+
+// cada segundo desde loop(): un minuto en marcha sin caerse es un arranque bueno
+static void bootTick() {
+  if (bootStableMarked || millis() < 60000) return;
+  bootStableMarked = true;
+  if (bootSafeLevel == 0) rtcBootStage = BS_STABLE;
+}
+
+// la app lo recibe en la trama T: "S<nivel>,<paso>,<motivo>" (modo seguro), "C<paso>,<motivo>" (se cayo y ya va bien) o ""
+static void bootInfo(char* o, size_t n) {
+  if (bootSafeLevel > 0) snprintf(o, n, "S%d,%d,%d", bootSafeLevel, bootCrashStage, bootReason);
+  else if (bootCrashStage) snprintf(o, n, "C%d,%d", bootCrashStage, bootReason);
+  else o[0] = 0;
+}
+
+static void bootLogHeap(const char* what) {
+  Serial.printf("[X-RTbox] Arranque: %s (RAM libre %u, bloque mayor %u)\n", what, (unsigned)ESP.getFreeHeap(),
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+}
 
 // ---------------------------------------------------------------------
 //  Buffer circular protegido (varias tareas)
@@ -382,8 +493,11 @@ static void sendState() {
 #else
   if (linkRxPin.load() >= 0) snprintf(role, sizeof role, "S%d,%d", linkRxPin.load(), linkTxPin.load());
 #endif
-  sendCtl('T', "%s|%s|%u|%s|%s|%u|%s", names[st < 0 || st > 4 ? 0 : st], n, (unsigned)ESP.getFreeHeap(), XRTBOX_FW_VERSION, XRTBOX_BOARD,
-          (unsigned)USB_RX_BUF, role);
+  // y despues como fue el arranque (modo seguro o un fallo anterior), vacio si fue normal
+  char boot[24];
+  bootInfo(boot, sizeof boot);
+  sendCtl('T', "%s|%s|%u|%s|%s|%u|%s|%s", names[st < 0 || st > 4 ? 0 : st], n, (unsigned)ESP.getFreeHeap(), XRTBOX_FW_VERSION, XRTBOX_BOARD,
+          (unsigned)USB_RX_BUF, role, boot);
 }
 
 // ---------------------------------------------------------------------
@@ -4018,6 +4132,15 @@ static void linkWrite(const char* s, size_t n);   // en el maestro: consola del 
 static void linkCommand(const char* p, size_t len) {
   std::string s(p, len);
   if (s.empty()) return;
+  if (s[0] == 'r') {   // salir del modo seguro: reinicio normal
+    rtcBootFails = 0;
+    rtcBootStage = BS_NONE;
+    sendCtl('K', "Reiniciando la placa...");
+    vTaskDelay(pdMS_TO_TICKS(300));
+    Serial.flush();
+    ESP.restart();
+    return;
+  }
   if (s[0] == 'c') {
 #if XRT_MASTER
     sendCtl('!', "La ESP32-32E es el maestro: el cable del maestro va en IO27 (TX) e IO35 (RX)");
@@ -4236,6 +4359,7 @@ static void setupBle() {
   adv->addServiceUUID(SERVICE_UUID);
   adv->setScanResponse(true);
   BLEDevice::startAdvertising();
+  bleStackUp = true;
   Serial.printf("[X-RTbox] Bluetooth listo: %s\n", devName);
 }
 
@@ -4365,11 +4489,13 @@ static void vmTask(void* arg) {
   bool safeBoot = arg != nullptr;
   evSem = xSemaphoreCreateBinary();
   if (safeBoot) {
-    Serial.println("[X-RTbox] Arranque seguro (BOOT pulsado): no se ejecuta el programa guardado");
+    if (bootSkip(BS_PROGRAM)) Serial.println("[X-RTbox] MODO SEGURO: no se ejecuta el programa guardado");
+    else Serial.println("[X-RTbox] Arranque seguro (BOOT pulsado): no se ejecuta el programa guardado");
   } else {
     std::string code, name;
     if (loadStored(code, name)) {
       Serial.printf("[X-RTbox] Ejecutando programa guardado '%s'\n", name.c_str());
+      bootSet(BS_PROGRAM);
       loadAndStart(code, name.c_str());
     } else {
       Serial.println("[X-RTbox] No hay programa guardado. Mandalo desde la app.");
@@ -4382,6 +4508,7 @@ static void vmTask(void* arg) {
 //  setup / loop
 // ---------------------------------------------------------------------
 void setup() {
+  bootBegin();   // como acabo el arranque anterior (antes que nada)
   // El USB de los C3/C6/S3 guarda solo 256 bytes por defecto y lo que no cabe se pierde:
   // con 4 KB caben varias tramas de la foto o del video aunque la tarea de comunicacion este ocupada.
   Serial.setRxBufferSize(USB_RX_BUF);
@@ -4395,11 +4522,34 @@ void setup() {
   Serial.println();
   Serial.println("[X-RTbox] ==== X-RTbox ESP32 ====");
   Serial.printf("[X-RTbox] Firmware %s (%s)\n", XRTBOX_FW_VERSION, XRTBOX_BOARD);
-  if (!LittleFS.begin(true)) Serial.println("[X-RTbox] Aviso: no se pudo montar LittleFS (no se guardaran programas)");
+  if (bootCrashStage) {
+    Serial.printf("[X-RTbox] El arranque anterior se cayo en el paso '%s': %s (motivo %d)\n", bootStageName(bootCrashStage),
+                  bootReasonName(bootReason), bootReason);
+  }
+  if (bootSafeLevel) {
+    Serial.printf("[X-RTbox] MODO SEGURO %d: %s. Para salir, reinicia la placa (EN/RST o desde la app)\n", bootSafeLevel,
+                  bootSafeLevel >= 2 ? "solo USB (sin Bluetooth, pantalla, SD ni programa)" : "sin ese paso ni el programa guardado");
+  }
+  bootLogHeap("inicio");
+#if XRT_LCD
+  lcdBusSem = xSemaphoreCreateBinary();
+  xSemaphoreGive(lcdBusSem);
+#endif
+
+  bootSet(BS_FS);
+  if (!LittleFS.begin(false)) {   // la primera vez (o con restos de otro firmware) hay que formatearla
+    Serial.println("[X-RTbox] Preparando la memoria interna (solo la primera vez, tarda unos segundos)...");
 #if XRT_MASTER
-  masterSetup();   // tarjeta SD, ajustes de la pantalla y calibracion del tactil
+    bootScreen("PREPARANDO LA MEMORIA", "Solo la primera vez: unos segundos");
+#endif
+    if (!LittleFS.begin(true)) Serial.println("[X-RTbox] Aviso: no se pudo montar LittleFS (no se guardaran programas)");
+  }
+  bootSet(BS_PERIPH);
+#if XRT_MASTER
+  bootScreen("ARRANCANDO", "Tarjeta SD y tactil");
+  masterSetup(!bootSkip(BS_PERIPH));   // tarjeta SD, ajustes de la pantalla y calibracion del tactil
 #else
-  {   // esclavo por cable (si se activo desde la app)
+  if (!bootSkip(BS_PERIPH)) {   // esclavo por cable (si se activo desde la app)
     Preferences pr;
     if (pr.begin("xrtbox", true)) {
       int rx = pr.getInt("lrx", -1), tx = pr.getInt("ltx", -1);
@@ -4408,28 +4558,39 @@ void setup() {
     }
   }
 #endif
+  bootLogHeap("perifericos");
 
   ctlQueue = xQueueCreate(12, sizeof(CtlMsg));
-  setupBle();
+  bootSet(BS_BLE);
+#if XRT_MASTER
+  bootScreen("ARRANCANDO", "Bluetooth");
+#endif
+  if (bootSkip(BS_BLE)) Serial.println("[X-RTbox] MODO SEGURO: sin Bluetooth (solo USB)");
+  else setupBle();
+  bootLogHeap("Bluetooth");
+  bootSet(BS_TASKS);
   xTaskCreatePinnedToCore(commTask, "xrtbox_comm", 6144, nullptr, 2, nullptr, 0);
   xTaskCreatePinnedToCore(scopeTask, "xrtbox_scope", 6144, nullptr, 1, &scopeTaskH, 0);
 #if XRT_LCD
   // la pantalla (imagen, video u osciloscopio) la maneja su propia tarea
-  lcdBusSem = xSemaphoreCreateBinary();
-  xSemaphoreGive(lcdBusSem);
-  xTaskCreatePinnedToCore(lcdTask, "xrtbox_lcd", 8192, nullptr, 1, &lcdTaskH, 0);
+  if (!bootSkip(BS_SCREEN)) xTaskCreatePinnedToCore(lcdTask, "xrtbox_lcd", 8192, nullptr, 1, &lcdTaskH, 0);
+  else Serial.println("[X-RTbox] MODO SEGURO: sin pantalla");
 #endif
 #if XRT_MASTER
-  xTaskCreatePinnedToCore(masterTask, "xrtbox_master", 8192, nullptr, 1, nullptr, 0);
+  if (!bootSkip(BS_SCREEN)) xTaskCreatePinnedToCore(masterTask, "xrtbox_master", 8192, nullptr, 1, nullptr, 0);
 #endif
   Serial.printf("[X-RTbox] Memoria libre: %u bytes\n", (unsigned)ESP.getFreeHeap());
-  if (xTaskCreatePinnedToCore(vmTask, "xrtbox_vm", VM_STACK, safeBoot ? (void*)1 : nullptr, 1, nullptr,
-                              ARDUINO_RUNNING_CORE) != pdPASS) {
+  bootSet(BS_RUNNING);
+  void* vmArg = (safeBoot || bootSkip(BS_PROGRAM)) ? (void*)1 : nullptr;
+  if (xTaskCreatePinnedToCore(vmTask, "xrtbox_vm", VM_STACK, vmArg, 1, nullptr, ARDUINO_RUNNING_CORE) != pdPASS &&
+      xTaskCreatePinnedToCore(vmTask, "xrtbox_vm", 24 * 1024, vmArg, 1, nullptr, ARDUINO_RUNNING_CORE) != pdPASS) {
     Serial.println("[X-RTbox] ERROR: no hay memoria para el interprete");
   }
+  bootLogHeap("listo");
 }
 
 void loop() {
   // todo el trabajo lo hacen las tareas xrtbox_vm y xrtbox_comm
+  bootTick();
   vTaskDelay(pdMS_TO_TICKS(1000));
 }

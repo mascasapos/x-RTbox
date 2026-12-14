@@ -116,6 +116,22 @@
         android:textSize="11sp" />
 
     <Button
+        android:id="@+id/btnErase"
+        style="@style/SmallButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:text="@string/erase" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="@string/erase_hint"
+        android:textColor="@color/text_dim"
+        android:textSize="11sp" />
+
+    <Button
         android:id="@+id/btnReconnect"
         style="@style/SmallButton"
         android:layout_width="match_parent"

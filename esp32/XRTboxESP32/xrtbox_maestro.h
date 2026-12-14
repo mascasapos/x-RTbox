@@ -460,6 +460,10 @@ static void mBleDisconnect() {
 }
 
 static bool mBleConnect() {
+  if (!bleStackUp) {
+    mSetMsg(MC_RED, "El Bluetooth no arranco (modo seguro)");
+    return false;
+  }
   mBleDisconnect();
   if (mBleAddr.length() == 0) return false;
   if (!mCli) {
@@ -498,6 +502,10 @@ static bool mBleSend(char type, const uint8_t* d, size_t n) {
 }
 
 static void mBleScan() {
+  if (!bleStackUp) {
+    mSetMsg(MC_RED, "El Bluetooth no arranco (modo seguro): reinicia la placa");
+    return;
+  }
   mFound.clear();
   BLEScan* sc = BLEDevice::getScan();
   sc->setActiveScan(true);
@@ -598,7 +606,12 @@ static void uiBtn(int x, int y, int w, int h, const char* t, uint8_t act, uint16
 
 static void uiTitle(const char* t) {
   uiAdd(UI_FILL, 0, 0, LCD_W, 26, MC_BAR, 0, 0, nullptr, 0);
-  uiTxt(6, 6, 2, MC_NEON, t);
+  if (bootSafeLevel) {   // en modo seguro el titulo deja sitio al aviso
+    uiTxt(6, 4, 1, MC_NEON, t);
+    uiTxt(6, 15, 1, MC_AMBER, "MODO SEGURO: reiniciala para salir");
+  } else {
+    uiTxt(6, 6, 2, MC_NEON, t);
+  }
   uiTxt(LCD_W - 20, 10, 1, sdMounted.load() ? MC_GREEN : MC_RED, "SD");
 }
 
@@ -695,7 +708,7 @@ static void mBuild() {
       uiBtn(4, 236, 50, 38, "\x01", ACT_UP);
       uiBtn(58, 236, 50, 38, "\x02", ACT_DOWN);
       uiBtn(112, 236, 124, 38, "ESCLAVO", ACT_TARGET);
-      uiBtn(4, 278, 96, 38, "\x03CARGAR", ACT_LOAD, MC_GREEN);
+      uiBtn(4, 278, 96, 38, "\x03" "CARGAR", ACT_LOAD, MC_GREEN);
       uiBtn(104, 278, 72, 38, "\x04PARA", ACT_STOP, MC_RED);
       uiBtn(180, 278, 56, 38, "MENU", ACT_MENU);
       break;
@@ -766,6 +779,38 @@ static void mBuild() {
   }
   xSemaphoreGive(uiMtx);
   if (!same) lcdWake();
+}
+
+// Pantalla de arranque: se dibuja aqui mismo (la tarea de la pantalla aun no existe).
+// Si la placa se queda parada, lo ultimo que se ve dice en que paso fue.
+static void bootScreen(const char* l1, const char* l2) {
+  if (bootSkip(BS_SCREEN) || !lcdBusSem) return;
+  if (!uiMtx) uiMtx = xSemaphoreCreateMutex();
+  if (!uiMtx) return;
+  int prev = bootGet();
+  bootSet(BS_SCREEN);   // si se cae dibujando, el siguiente arranque se salta la pantalla
+  if (lcdStart()) {
+    mElN = 0;
+    uiTxt((LCD_W - uiTextW("X-RTBOX", 4)) / 2, 92, 4, MC_NEON, "X-RTBOX");
+    uiTxt((LCD_W - uiTextW("MAESTRO ESP32-32E", 1)) / 2, 132, 1, MC_GRAY, "MAESTRO ESP32-32E");
+    uiTxt((LCD_W - uiTextW(l1, 2)) / 2, 172, 2, MC_WHITE, l1);
+    uiTxt((LCD_W - uiTextW(l2, 1)) / 2, 196, 1, MC_GRAY, l2);
+    if (bootSafeLevel) {
+      uiTxt((LCD_W - uiTextW("MODO SEGURO", 2)) / 2, 236, 2, MC_AMBER, "MODO SEGURO");
+      char b[42];
+      snprintf(b, sizeof b, "Fallo en: %s", bootStageName(bootCrashStage));
+      uiTxt((LCD_W - uiTextW(b, 1)) / 2, 260, 1, MC_AMBER, b);
+    }
+    xSemaphoreTake(uiMtx, portMAX_DELAY);
+    memcpy(uiEls, mEls, sizeof(UiEl) * mElN);
+    uiN = mElN;
+    xSemaphoreGive(uiMtx);
+    lcdDrawUi();
+    lcdFlush();
+    lcdLight();
+    mElN = 0;
+  }
+  bootSet(prev);
 }
 
 static int mHit(int x, int y) {
@@ -1016,8 +1061,8 @@ static void mAction(int act) {
 // =====================================================================
 //  Arranque y tarea del maestro
 // =====================================================================
-static void masterSetup() {
-  uiMtx = xSemaphoreCreateMutex();
+static void masterSetup(bool withSd) {
+  if (!uiMtx) uiMtx = xSemaphoreCreateMutex();
   mNoteQ = xQueueCreate(16, sizeof(MNote));
   mLoadSettings();
   tpInit();
@@ -1030,7 +1075,8 @@ static void masterSetup() {
   digitalWrite(E32_LED_B, HIGH);
   pinMode(E32_SPK_EN, OUTPUT);
   digitalWrite(E32_SPK_EN, HIGH);
-  if (mSdMount()) Serial.println("[X-RTbox] Maestro: tarjeta SD montada");
+  if (!withSd) Serial.println("[X-RTbox] MODO SEGURO: no se usa la tarjeta SD");
+  else if (mSdMount()) Serial.println("[X-RTbox] Maestro: tarjeta SD montada");
   else Serial.println("[X-RTbox] Maestro: sin tarjeta SD");
   mScanSd();
   mLibChanged.store(false);
@@ -1038,7 +1084,8 @@ static void masterSetup() {
 }
 
 static void masterTask(void*) {
-  if (mTarget != MT_LOCAL) mOpenTarget();
+  if (bootSafeLevel) mSetMsg(MC_AMBER, "MODO SEGURO: la placa se reinicio sola al arrancar. Reiniciala para salir.");
+  else if (mTarget != MT_LOCAL) mOpenTarget();
   mBuild();
   bool wasDown = false;
   int downN = 0;
@@ -1054,7 +1101,7 @@ static void masterTask(void*) {
       mCableFrame(now - lastInfo > 4000 ? 'I' : 'P', nullptr, 0);
       if (now - lastInfo > 4000) lastInfo = now;
     }
-    if (mTarget == MT_BLE && !mBleUp.load() && now - lastBleTry > 15000 && mScr == SCR_HOME) {   // reconexion
+    if (mTarget == MT_BLE && bleStackUp && !bootSafeLevel && !mBleUp.load() && now - lastBleTry > 15000 && mScr == SCR_HOME) {   // reconexion
       lastBleTry = now;
       if (mBleConnect()) {
         char m[8];

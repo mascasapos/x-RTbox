@@ -1,0 +1,55 @@
+# Prueba de arranque del firmware en el emulador del ESP32 (QEMU de Espressif).
+# Se lanza a mano o al subir una rama que empiece por "prueba-".
+name: Arranque en QEMU
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['prueba-**']
+
+jobs:
+  qemu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar arduino-cli
+        uses: arduino/setup-arduino-cli@v2
+
+      - name: Compilar la ESP32-32E (normal y sin Bluetooth) y el ESP32
+        run: |
+          URL="https://espressif.github.io/arduino-esp32/package_esp32_index.json"
+          arduino-cli core update-index --additional-urls "$URL"
+          VER=$(arduino-cli core search esp32 --all --additional-urls "$URL" | grep 'esp32:esp32' | grep -oE '\b3\.[0-9]+\.[0-9]+\b' | sort -V | tail -1)
+          arduino-cli core install "esp32:esp32@$VER" --additional-urls "$URL"
+          echo "#define XRTBOX_FW_VERSION \"qemu\"" > esp32/XRTboxESP32/xrtbox_version.h
+          b() { arduino-cli compile --fqbn "esp32:esp32:esp32:PartitionScheme=huge_app" --build-path "build/$1/obj" --output-dir "build/$1" \
+                --additional-urls "$URL" --build-property "compiler.cpp.extra_flags=$2" esp32/XRTboxESP32 | tail -3; }
+          b e32 "-DXRTBOX_E32R28T=1"
+          b e32noble "-DXRTBOX_E32R28T=1 -DXRT_TEST_SKIP_BLE=1"
+          b esp32 ""
+          ls -la build/*/*.merged.bin
+
+      - name: Descargar QEMU de Espressif
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get install -y -qq libsdl2-2.0-0 libslirp0 libgcrypt20 >/dev/null || true
+          gh release download -R espressif/qemu -p 'qemu-xtensa-softmmu-*x86_64-linux-gnu.tar.xz' -D qemu-dl
+          tar -xf qemu-dl/*.tar.xz -C qemu-dl
+          find qemu-dl -name qemu-system-xtensa -type f
+          echo "QEMU=$(find "$PWD/qemu-dl" -name qemu-system-xtensa -type f | head -1)" >> "$GITHUB_ENV"
+          echo "A2L=$(find ~/.arduino15 -name 'xtensa-esp32-elf-addr2line' -type f | head -1)" >> "$GITHUB_ENV"
+
+      - name: Arrancar en QEMU
+        run: |
+          for v in e32noble e32 esp32; do
+            python3 herramientas/qemu_arranque.py "$QEMU" build/$v/XRTboxESP32.ino.merged.bin build/$v/XRTboxESP32.ino.elf "$A2L" $v 75 || true
+          done
+          grep -h RESULTADO qemu-*.log /dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qemu-logs
+          path: qemu-*.log
