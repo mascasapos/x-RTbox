@@ -1,0 +1,1106 @@
+// =====================================================================
+//  X-RTbox MAESTRO: ELEGOO / LCDWIKI ESP32-32E de 2,8" (E32R28T)
+//
+//  - Guarda los programas en la tarjeta microSD (/xrtbox/programas) y los
+//    manda al ESCLAVO elegido: por cable (UART en IO27 -> RX del esclavo,
+//    IO35 <- TX del esclavo, GND con GND) o por Bluetooth; o los ejecuta el
+//    propio maestro.
+//  - Se maneja con su pantalla tactil, sin movil (el movil sigue sirviendo).
+//
+//  Se incluye desde XRTboxESP32.ino (solo en el firmware de esta placa), despues
+//  del protocolo; por eso aqui todo esta definido en orden.
+// =====================================================================
+#pragma once
+#include <vector>
+#include <string>
+#include <algorithm>
+
+// ---------------- colores (RGB565) ----------------
+static const uint16_t MC_NEON = 0xB13F, MC_DARK = 0x1003, MC_SEL = 0x500C, MC_GREEN = 0x3FE2, MC_RED = 0xF8A2,
+                      MC_WHITE = 0xFFFF, MC_GRAY = 0x8410, MC_DIM = 0x4208, MC_AMBER = 0xFD20, MC_BAR = 0x1082;
+
+// =====================================================================
+//  Tactil resistivo XPT2046 (bus propio: CLK 25, DIN 32, DOUT 39, CS 33, IRQ 36)
+// =====================================================================
+struct TCal { float ax, bx, ay, by; uint8_t swap, flip, ok, pad; };
+static TCal tcal = {0, 0, 0, 0, 0, 0, 0, 0};
+
+static void tpInit() {
+  pinMode(TP_CLK, OUTPUT);
+  pinMode(TP_DIN, OUTPUT);
+  pinMode(TP_CS, OUTPUT);
+  pinMode(TP_DOUT, INPUT);
+  pinMode(TP_IRQ, INPUT);
+  digitalWrite(TP_CS, HIGH);
+  digitalWrite(TP_CLK, LOW);
+}
+
+static uint16_t tpXfer(uint8_t cmd) {   // orden de 8 bits y lectura de 12 bits
+  for (int i = 7; i >= 0; i--) {
+    digitalWrite(TP_DIN, (cmd >> i) & 1);
+    delayMicroseconds(1);
+    digitalWrite(TP_CLK, HIGH);
+    delayMicroseconds(1);
+    digitalWrite(TP_CLK, LOW);
+  }
+  digitalWrite(TP_DIN, LOW);
+  uint16_t v = 0;
+  for (int i = 0; i < 16; i++) {
+    delayMicroseconds(1);
+    digitalWrite(TP_CLK, HIGH);
+    delayMicroseconds(1);
+    v = (uint16_t)((v << 1) | (digitalRead(TP_DOUT) ? 1 : 0));
+    digitalWrite(TP_CLK, LOW);
+  }
+  return (uint16_t)((v >> 3) & 0x0FFF);
+}
+
+// Lectura en bruto (0..4095); false si no se esta tocando
+static bool tpRaw(int& rx, int& ry) {
+  digitalWrite(TP_CS, LOW);
+  int z1 = tpXfer(0xB1), z2 = tpXfer(0xC1);
+  int xs[5], ys[5];
+  for (int i = 0; i < 5; i++) {
+    xs[i] = tpXfer(0xD1);
+    ys[i] = tpXfer(0x91);
+  }
+  tpXfer(0x90);   // a reposo, con la interrupcion de toque activa
+  digitalWrite(TP_CS, HIGH);
+  int z = z1 + 4095 - z2;
+  if (z1 < 60 || z < 300 || z > 4000) return false;
+  std::sort(xs, xs + 5);
+  std::sort(ys, ys + 5);
+  if (xs[3] - xs[1] > 120 || ys[3] - ys[1] > 120) return false;   // lectura inestable
+  rx = xs[2];
+  ry = ys[2];
+  return rx > 50 && rx < 4050 && ry > 50 && ry < 4050;
+}
+
+// Coordenadas de pantalla (vertical, 240x320)
+static bool tpRead(int& x, int& y) {
+  int rx, ry;
+  if (!tpRaw(rx, ry)) return false;
+  if (!tcal.ok) {
+    x = rx * LCD_W / 4096;
+    y = ry * LCD_H / 4096;
+  } else {
+    float a = tcal.swap ? ry : rx, b = tcal.swap ? rx : ry;
+    x = (int)lroundf(tcal.ax * a + tcal.bx);
+    y = (int)lroundf(tcal.ay * b + tcal.by);
+    if ((bool)tcal.flip != lcdFlip) {   // se giro la pantalla despues de calibrar
+      x = LCD_W - 1 - x;
+      y = LCD_H - 1 - y;
+    }
+  }
+  x = x < 0 ? 0 : (x >= LCD_W ? LCD_W - 1 : x);
+  y = y < 0 ? 0 : (y >= LCD_H ? LCD_H - 1 : y);
+  return true;
+}
+
+// =====================================================================
+//  Ajustes guardados (calibracion, pantalla, esclavo elegido)
+// =====================================================================
+enum { MT_LOCAL = 0, MT_CABLE = 1, MT_BLE = 2 };
+static int mTarget = MT_LOCAL;
+static String mBleAddr;                // esclavo por Bluetooth elegido
+static uint8_t mBleType = 0;
+static String mBleName;
+
+static void mSaveSettings() {
+  Preferences pr;
+  if (!pr.begin("xrtbox", false)) return;
+  pr.putBytes("tcal", &tcal, sizeof tcal);
+  pr.putBool("flip", lcdFlip);
+  pr.putBool("inv", lcdInvert);
+  pr.putInt("mtgt", mTarget);
+  pr.putString("mble", mBleAddr);
+  pr.putUChar("mblet", mBleType);
+  pr.putString("mblen", mBleName);
+  pr.end();
+}
+
+static void mLoadSettings() {
+  Preferences pr;
+  if (!pr.begin("xrtbox", true)) return;
+  if (pr.getBytesLength("tcal") == sizeof tcal) pr.getBytes("tcal", &tcal, sizeof tcal);
+  lcdFlip = pr.getBool("flip", false);
+  lcdInvert = pr.getBool("inv", LCD_INVERT_DEF);
+  mTarget = pr.getInt("mtgt", MT_LOCAL);
+  mBleAddr = pr.getString("mble", "");
+  mBleType = pr.getUChar("mblet", 0);
+  mBleName = pr.getString("mblen", "");
+  pr.end();
+  if (mTarget == MT_BLE && mBleAddr.length() == 0) mTarget = MT_LOCAL;
+}
+
+// =====================================================================
+//  Biblioteca de programas en la SD
+// =====================================================================
+static const char* LIB_DIR = "/xrtbox/programas";
+static std::vector<std::string> mProgs;     // rutas completas
+static std::atomic<bool> mLibChanged(true);
+
+static bool mIsProgName(const char* n) {
+  size_t l = strlen(n);
+  if (l < 3 || n[0] == '.') return false;
+  const char* e = strrchr(n, '.');
+  if (!e) return false;
+  return strcasecmp(e, ".cpp") == 0 || strcasecmp(e, ".ino") == 0 || strcasecmp(e, ".c") == 0;
+}
+
+static std::string mBaseName(const std::string& path) {
+  size_t k = path.rfind('/');
+  return k == std::string::npos ? path : path.substr(k + 1);
+}
+
+static void mScanDir(const char* dir, std::vector<std::string>& out) {
+  File d = SD.open(dir);
+  if (!d || !d.isDirectory()) return;
+  File f = d.openNextFile();
+  while (f && out.size() < 120) {
+    if (!f.isDirectory() && mIsProgName(f.name())) {
+      std::string p = dir;
+      if (p.empty() || p.back() != '/') p += '/';
+      p += mBaseName(f.name());
+      out.push_back(p);
+    }
+    f = d.openNextFile();
+  }
+}
+
+static void mScanSd() {
+  mProgs.clear();
+  if (!sdMounted.load()) return;
+  mScanDir(LIB_DIR, mProgs);
+  mScanDir("/", mProgs);
+  std::sort(mProgs.begin(), mProgs.end(), [](const std::string& a, const std::string& b) {
+    return strcasecmp(mBaseName(a).c_str(), mBaseName(b).c_str()) < 0;
+  });
+}
+
+static std::string mSafeName(const std::string& n) {
+  std::string o;
+  for (char c : n) o += (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || (unsigned char)c < 32) ? '_' : c;
+  while (!o.empty() && (o.back() == ' ' || o.back() == '.')) o.pop_back();
+  if (o.empty()) o = "programa";
+  if (o.size() > 60) o.resize(60);
+  if (!mIsProgName(o.c_str())) o += ".cpp";
+  return o;
+}
+
+static void mLibSave(const std::string& name, const std::string& code) {
+  if (!sdMounted.load()) { sendCtl('!', "El maestro no tiene tarjeta SD: inserta una microSD y vuelve a intentarlo"); return; }
+  std::string path = std::string(LIB_DIR) + "/" + mSafeName(name);
+  File f = SD.open(path.c_str(), FILE_WRITE);
+  if (!f) { sendCtl('!', "No se pudo escribir en la tarjeta SD"); return; }
+  size_t w = f.write((const uint8_t*)code.data(), code.size());
+  f.close();
+  if (w != code.size()) { sendCtl('!', "La tarjeta SD esta llena"); return; }
+  mLibChanged.store(true);
+  sendCtl('K', "Guardado en la SD del maestro: %s", mSafeName(name).c_str());
+}
+
+// Lista para la app: x l<cuantos>|<KB libres>|<KB totales>|<sd 0/1> y una x p<nombre>|<bytes> por programa
+static void mLibList() {
+  if (!sdMounted.load()) { sendCtl('x', "l0|0|0|0"); return; }
+  std::vector<std::string> v;
+  mScanDir(LIB_DIR, v);
+  mScanDir("/", v);
+  uint64_t tot = SD.totalBytes(), used = SD.usedBytes();
+  sendCtl('x', "l%u|%u|%u|1", (unsigned)v.size(), (unsigned)((tot - used) / 1024), (unsigned)(tot / 1024));
+  for (auto& p : v) {
+    File f = SD.open(p.c_str(), FILE_READ);
+    unsigned sz = f ? (unsigned)f.size() : 0;
+    if (f) f.close();
+    sendCtl('x', "p%s|%u", mBaseName(p).c_str(), sz);
+    vTaskDelay(pdMS_TO_TICKS(8));   // que quepan en la cola de mensajes
+  }
+}
+
+static void mLibDelete(const std::string& name) {
+  if (!sdMounted.load()) return;
+  std::string n = mBaseName(name);
+  std::string p1 = std::string(LIB_DIR) + "/" + n, p2 = "/" + n;
+  bool ok = SD.remove(p1.c_str()) || SD.remove(p2.c_str());
+  mLibChanged.store(true);
+  if (ok) sendCtl('K', "Borrado de la SD del maestro: %s", n.c_str());
+  else sendCtl('!', "No esta en la SD: %s", n.c_str());
+  mLibList();
+}
+
+static bool mSdMount() {
+  if (sdMounted.load()) {
+    SD.end();
+    sdMounted.store(false);
+  }
+  pinMode(SD_CS, OUTPUT);
+  digitalWrite(SD_CS, HIGH);
+  SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
+  if (!SD.begin(SD_CS, SPI, 20000000)) {
+    mediaFs = &LittleFS;
+    return false;
+  }
+  SD.mkdir("/xrtbox");
+  SD.mkdir(LIB_DIR);
+  sdMounted.store(true);
+  mediaUseSd();
+  return true;
+}
+
+// =====================================================================
+//  Consola: lo que escribe el esclavo (o el propio maestro)
+// =====================================================================
+static const int CON_LINES = 30, CON_COLS = 40;
+static char mCon[CON_LINES][CON_COLS + 1];
+static int mConHead = 0, mConN = 0, mConCol = 0;
+static portMUX_TYPE mConMux = portMUX_INITIALIZER_UNLOCKED;
+static std::atomic<bool> mConDirty(false);
+
+static void mConNewLine() {
+  mConHead = (mConHead + 1) % CON_LINES;
+  if (mConN < CON_LINES) mConN++;
+  mCon[(mConHead + CON_LINES - 1) % CON_LINES][0] = 0;
+  mConCol = 0;
+}
+
+static void mConsole(const char* s, size_t n) {
+  portENTER_CRITICAL(&mConMux);
+  if (mConN == 0) {
+    mConN = 1;
+    mConHead = 1;
+    mCon[0][0] = 0;
+    mConCol = 0;
+  }
+  for (size_t i = 0; i < n; i++) {
+    char c = s[i];
+    if (c == '\r') continue;
+    if (c == '\n') {
+      mConNewLine();
+      continue;
+    }
+    if ((unsigned char)c < 32) c = ' ';
+    if (mConCol >= CON_COLS) mConNewLine();
+    char* l = mCon[(mConHead + CON_LINES - 1) % CON_LINES];
+    l[mConCol++] = c;
+    l[mConCol] = 0;
+  }
+  portEXIT_CRITICAL(&mConMux);
+  mConDirty.store(true);
+}
+
+static void mConClear() {
+  portENTER_CRITICAL(&mConMux);
+  mConHead = mConN = mConCol = 0;
+  portEXIT_CRITICAL(&mConMux);
+  mConDirty.store(true);
+}
+
+static void linkWrite(const char* s, size_t n) {   // salida de los programas del propio maestro
+  if (mTarget == MT_LOCAL) mConsole(s, n);
+}
+
+// =====================================================================
+//  Enlace con el esclavo
+// =====================================================================
+static char mSlaveSt[64] = "";        // estado (de la trama T): "RUN|Blink"
+static char mSlaveBoard[40] = "";
+static uint32_t mLastRx = 0;          // ultimo mensaje del esclavo
+static char mMsg[64] = "";            // ultimo aviso (abajo en la pantalla)
+static uint16_t mMsgCol = MC_GRAY;
+static uint32_t mMsgT = 0;
+static std::atomic<bool> mUiNeed(true);
+static volatile bool mCableAck = false;
+static volatile char mCableAckType = 0;
+
+static void mSetMsg(uint16_t col, const char* fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(mMsg, sizeof mMsg, fmt, ap);
+  va_end(ap);
+  mMsgCol = col;
+  mMsgT = millis();
+  mUiNeed.store(true);
+}
+
+static void mSlaveMsg(const char* t, size_t n) {   // trama de texto del esclavo
+  if (n == 0) return;
+  mLastRx = millis();
+  std::string s(t + 1, n - 1);
+  switch (t[0]) {
+    case 'A':
+      if (n > 1) {
+        mCableAckType = t[1];
+        mCableAck = true;
+      }
+      break;
+    case 'T': {   // estado|programa|memoria|firmware|placa|...
+      size_t a = s.find('|'), b = a == std::string::npos ? a : s.find('|', a + 1);
+      std::string st = s.substr(0, a), pr = a == std::string::npos ? "" : s.substr(a + 1, b == std::string::npos ? std::string::npos : b - a - 1);
+      snprintf(mSlaveSt, sizeof mSlaveSt, "%s|%s", st.c_str(), pr.c_str());
+      size_t c = b == std::string::npos ? b : s.find('|', b + 1);
+      size_t d = c == std::string::npos ? c : s.find('|', c + 1);
+      size_t e = d == std::string::npos ? d : s.find('|', d + 1);
+      if (d != std::string::npos) snprintf(mSlaveBoard, sizeof mSlaveBoard, "%s", s.substr(d + 1, e == std::string::npos ? std::string::npos : e - d - 1).c_str());
+      mUiNeed.store(true);
+      break;
+    }
+    case 'K': mSetMsg(MC_GREEN, "%s", s.c_str()); break;
+    case '!': mSetMsg(MC_RED, "%s", s.c_str()); break;
+    case 'L': mConsole(s.data(), s.size()); break;   // consola (por Bluetooth)
+    default: break;
+  }
+}
+
+// ---- por cable: UART en IO35 (RX) e IO27 (TX) ----
+static void mCableOpen() {
+  if (masterCableOn.load()) return;
+  pinMode(E32_SPI_CS, OUTPUT);
+  Serial1.setRxBufferSize(4096);
+  Serial1.setTxBufferSize(1024);
+  Serial1.begin(linkBaud, SERIAL_8N1, E32_EXP, E32_SPI_CS);
+  masterCableOn.store(true);
+}
+
+static void mCableClose() {
+  if (!masterCableOn.load()) return;
+  Serial1.end();
+  masterCableOn.store(false);
+}
+
+static void mCablePoll() {
+  if (!masterCableOn.load()) return;
+  static char line[260];
+  static size_t ll = 0;
+  static bool inF = false;
+  char raw[128];
+  size_t rn = 0;
+  int budget = 4096;
+  while (budget-- > 0 && Serial1.available() > 0) {
+    int c = Serial1.read();
+    if (c < 0) break;
+    if (inF) {
+      if (c == '\n') {
+        inF = false;
+        line[ll] = 0;
+        mSlaveMsg(line, ll);
+        ll = 0;
+      } else if (c == 0x1E) {
+        ll = 0;
+      } else if (c != '\r' && ll < sizeof(line) - 1) {
+        line[ll++] = (char)c;
+      }
+    } else if (c == 0x1E) {
+      inF = true;
+      ll = 0;
+    } else {   // la salida del programa del esclavo va tal cual
+      raw[rn++] = (char)c;
+      if (rn == sizeof raw) {
+        mConsole(raw, rn);
+        rn = 0;
+      }
+    }
+  }
+  if (rn) mConsole(raw, rn);
+}
+
+static void mCableFrame(char type, const uint8_t* d, size_t n) {
+  static char out[1200];
+  out[0] = 0x1E;
+  out[1] = type;
+  size_t t = n ? b64encode(d, n, out + 2) : 0;
+  out[2 + t] = '\n';
+  Serial1.write((const uint8_t*)out, t + 3);
+}
+
+static bool mCableSend(char type, const uint8_t* d, size_t n) {   // con acuse de recibo
+  for (int att = 0; att < 3; att++) {
+    mCableAck = false;
+    mCableFrame(type, d, n);
+    uint32_t t0 = millis();
+    while (millis() - t0 < 700) {
+      mCablePoll();
+      if (mCableAck && mCableAckType == type) return true;
+      vTaskDelay(pdMS_TO_TICKS(2));
+    }
+  }
+  return false;
+}
+
+// ---- por Bluetooth: el maestro es cliente del servicio X-RTbox del esclavo ----
+struct MNote { uint16_t n; char d[246]; };
+static QueueHandle_t mNoteQ = nullptr;
+static BLEClient* mCli = nullptr;
+static BLERemoteCharacteristic* mRxCh = nullptr;
+static std::atomic<bool> mBleUp(false);
+static uint16_t mBleMtu = 23;
+struct MFound { String name, addr; uint8_t type; int rssi; };
+static std::vector<MFound> mFound;
+
+class MCliCB : public BLEClientCallbacks {
+  void onConnect(BLEClient* c) override { (void)c; }
+  void onDisconnect(BLEClient* c) override {
+    (void)c;
+    mBleUp.store(false);
+  }
+};
+
+static void mNotify(BLERemoteCharacteristic* ch, uint8_t* d, size_t n, bool isNotify) {
+  (void)ch;
+  (void)isNotify;
+  MNote m;
+  m.n = (uint16_t)(n > sizeof(m.d) ? sizeof(m.d) : n);
+  memcpy(m.d, d, m.n);
+  if (mNoteQ) xQueueSend(mNoteQ, &m, 0);
+}
+
+static void mBleDisconnect() {
+  if (mCli && mCli->isConnected()) mCli->disconnect();
+  mBleUp.store(false);
+  mRxCh = nullptr;
+}
+
+static bool mBleConnect() {
+  mBleDisconnect();
+  if (mBleAddr.length() == 0) return false;
+  if (!mCli) {
+    mCli = BLEDevice::createClient();
+    mCli->setClientCallbacks(new MCliCB());
+  }
+  BLEAddress addr(mBleAddr, mBleType);
+  if (!mCli->connect(addr, mBleType, 6000)) return false;
+  mCli->setMTU(247);
+  BLERemoteService* svc = mCli->getService(BLEUUID(SERVICE_UUID));
+  if (!svc) {
+    mCli->disconnect();
+    return false;
+  }
+  BLERemoteCharacteristic* rx = svc->getCharacteristic(BLEUUID(RX_UUID));
+  BLERemoteCharacteristic* tx = svc->getCharacteristic(BLEUUID(TX_UUID));
+  if (!rx || !tx) {
+    mCli->disconnect();
+    return false;
+  }
+  if (tx->canNotify()) tx->registerForNotify(mNotify);
+  mRxCh = rx;
+  mBleMtu = mCli->getMTU();
+  if (mBleMtu < 23) mBleMtu = 23;
+  mBleUp.store(true);
+  return true;
+}
+
+static bool mBleSend(char type, const uint8_t* d, size_t n) {
+  if (!mBleUp.load() || !mRxCh) return false;
+  static uint8_t buf[520];
+  if (n + 1 > sizeof buf) return false;
+  buf[0] = (uint8_t)type;
+  if (n) memcpy(buf + 1, d, n);
+  return mRxCh->writeValue(buf, n + 1, true);
+}
+
+static void mBleScan() {
+  mFound.clear();
+  BLEScan* sc = BLEDevice::getScan();
+  sc->setActiveScan(true);
+  sc->setInterval(100);
+  sc->setWindow(99);
+  BLEScanResults* r = sc->start(4, false);
+  if (r) {
+    BLEUUID want(SERVICE_UUID);
+    for (int i = 0; i < r->getCount() && mFound.size() < 8; i++) {
+      BLEAdvertisedDevice d = r->getDevice(i);
+      bool ours = (d.haveServiceUUID() && d.isAdvertisingService(want)) || d.getName().startsWith("X-RTbox");
+      if (!ours) continue;
+      MFound f;
+      f.name = d.getName().length() ? d.getName() : d.getAddress().toString();
+      f.addr = d.getAddress().toString();
+      f.type = d.getAddressType();
+      f.rssi = d.getRSSI();
+      mFound.push_back(f);
+    }
+  }
+  sc->clearResults();
+}
+
+// ---- envio al esclavo elegido ----
+static size_t mChunk() {
+  if (mTarget == MT_BLE) {
+    size_t c = mBleMtu > 30 ? (size_t)mBleMtu - 4 : 19;
+    return c > 500 ? 500 : c;
+  }
+  return 180;
+}
+
+static bool mSend(char type, const uint8_t* d, size_t n) {
+  if (mTarget == MT_CABLE) return mCableSend(type, d, n);
+  if (mTarget == MT_BLE) return mBleSend(type, d, n);
+  return false;
+}
+
+static bool mConnected() {
+  if (mTarget == MT_LOCAL) return true;
+  if (mTarget == MT_BLE) return mBleUp.load();
+  return masterCableOn.load() && mLastRx && millis() - mLastRx < 5000;
+}
+
+static void mOpenTarget() {
+  mCableClose();
+  if (mTarget != MT_BLE) mBleDisconnect();
+  mSlaveSt[0] = 0;
+  mSlaveBoard[0] = 0;
+  mLastRx = 0;
+  if (mTarget == MT_CABLE) {
+    mCableOpen();
+    mCableFrame('I', nullptr, 0);
+  }
+}
+
+// =====================================================================
+//  Interfaz (vertical 240x320)
+// =====================================================================
+enum { SCR_HOME = 0, SCR_TARGET, SCR_CONSOLE, SCR_MENU, SCR_CAL };
+enum {
+  ACT_NONE = 0, ACT_UP, ACT_DOWN, ACT_TARGET, ACT_LOAD, ACT_STOP, ACT_MENU, ACT_BACK, ACT_SCAN, ACT_CLEAR,
+  ACT_PHOTO, ACT_VIDEO, ACT_RESCAN, ACT_CAL, ACT_FLIP, ACT_INVERT, ACT_RUN, ACT_CONSOLE,
+  ACT_ROW0 = 100,   // fila de una lista (ACT_ROW0 + i)
+  ACT_TGT_CABLE = 200, ACT_TGT_LOCAL, ACT_TGT_BLE0
+};
+static int mScr = SCR_HOME;
+static int mSel = 0, mTop = 0;
+static const int LIST_ROWS = 6;
+static int mCalStep = 0;
+static int mCalRaw[3][2];
+static uint8_t mActs[UI_MAX];
+static UiEl mEls[UI_MAX];
+static int mElN = 0;
+static bool mBusy = false;          // mandando un programa
+static char mBusyTxt[40] = "";
+
+static void uiAdd(uint8_t kind, int x, int y, int w, int h, uint16_t c, uint16_t c2, int scale, const char* t, uint8_t act) {
+  if (mElN >= UI_MAX) return;
+  UiEl& e = mEls[mElN];
+  memset(&e, 0, sizeof e);
+  e.kind = kind;
+  e.x = (int16_t)x;
+  e.y = (int16_t)y;
+  e.w = (int16_t)w;
+  e.h = (int16_t)h;
+  e.c = c;
+  e.c2 = c2;
+  e.scale = (uint8_t)scale;
+  snprintf(e.t, sizeof e.t, "%s", t ? t : "");
+  mActs[mElN] = act;
+  mElN++;
+}
+static void uiTxt(int x, int y, int sc, uint16_t c, const char* t) { uiAdd(UI_TEXT, x, y, 0, 7 * sc, c, 0, sc, t, 0); }
+static void uiBtn(int x, int y, int w, int h, const char* t, uint8_t act, uint16_t c = MC_NEON, int sc = 2) {
+  uiAdd(UI_BUTTON, x, y, w, h, c, MC_DARK, sc, t, act);
+}
+
+static void uiTitle(const char* t) {
+  uiAdd(UI_FILL, 0, 0, LCD_W, 26, MC_BAR, 0, 0, nullptr, 0);
+  uiTxt(6, 6, 2, MC_NEON, t);
+  uiTxt(LCD_W - 20, 10, 1, sdMounted.load() ? MC_GREEN : MC_RED, "SD");
+}
+
+static void mTargetName(char* o, size_t n) {
+  if (mTarget == MT_LOCAL) snprintf(o, n, "este maestro");
+  else if (mTarget == MT_CABLE) snprintf(o, n, "cable (IO27 TX, IO35 RX)");
+  else snprintf(o, n, "BT %s", mBleName.length() ? mBleName.c_str() : mBleAddr.c_str());
+}
+
+static void mStateLine(char* o, size_t n, uint16_t& col) {
+  if (mBusy) {
+    snprintf(o, n, "%s", mBusyTxt);
+    col = MC_AMBER;
+    return;
+  }
+  if (!mConnected()) {
+    snprintf(o, n, mTarget == MT_BLE ? "SIN CONEXION BT" : "SIN RESPUESTA");
+    col = MC_RED;
+    return;
+  }
+  char st[16] = "", pr[40] = "";
+  if (mTarget == MT_LOCAL) {
+    static const char* names[] = {"NONE", "RUN", "STOP", "ERR", "FIN"};
+    int s = progState.load();
+    snprintf(st, sizeof st, "%s", names[s < 0 || s > 4 ? 0 : s]);
+    getProgName(pr, sizeof pr);
+  } else {
+    const char* bar = strchr(mSlaveSt, '|');
+    snprintf(st, sizeof st, "%.*s", bar ? (int)(bar - mSlaveSt) : (int)strlen(mSlaveSt), mSlaveSt);
+    if (bar) snprintf(pr, sizeof pr, "%s", bar + 1);
+  }
+  if (!strcmp(st, "RUN")) { snprintf(o, n, "EJECUTA %s", pr); col = MC_GREEN; }
+  else if (!strcmp(st, "STOP")) { snprintf(o, n, "PARADO %s", pr); col = MC_AMBER; }
+  else if (!strcmp(st, "ERR")) { snprintf(o, n, "ERROR en %s", pr); col = MC_RED; }
+  else if (!strcmp(st, "FIN")) { snprintf(o, n, "TERMINO %s", pr); col = MC_GRAY; }
+  else { snprintf(o, n, mTarget == MT_LOCAL ? "LISTO" : "SIN PROGRAMA"); col = MC_WHITE; }
+}
+
+static void mBuild() {
+  mElN = 0;
+  char b[48];
+  switch (mScr) {
+    case SCR_HOME: {
+      uiTitle("X-RTbox MAESTRO");
+      char tn[40];
+      mTargetName(tn, sizeof tn);
+      snprintf(b, sizeof b, "Esclavo: %s", tn);
+      uiTxt(6, 32, 1, MC_WHITE, b);
+      uint16_t col;
+      mStateLine(b, sizeof b, col);
+      if (strlen(b) > 19) b[19] = 0;
+      uiTxt(6, 44, 2, col, b);
+      // lista de programas de la SD
+      int y0 = 64;
+      if (!sdMounted.load()) {
+        uiTxt(10, y0 + 10, 2, MC_RED, "Sin tarjeta SD");
+        uiTxt(10, y0 + 36, 1, MC_GRAY, "Inserta una microSD (FAT32) y pulsa");
+        uiTxt(10, y0 + 48, 1, MC_GRAY, "MENU > RELEER LA SD. Los programas van");
+        uiTxt(10, y0 + 60, 1, MC_GRAY, "en /xrtbox/programas (o se copian desde");
+        uiTxt(10, y0 + 72, 1, MC_GRAY, "la app: MAESTRO / ESCLAVO).");
+      } else if (mProgs.empty()) {
+        uiTxt(10, y0 + 10, 2, MC_GRAY, "SD sin programas");
+        uiTxt(10, y0 + 36, 1, MC_GRAY, "Copialos desde la app (MAESTRO /");
+        uiTxt(10, y0 + 48, 1, MC_GRAY, "ESCLAVO) o pon archivos .ino o .cpp");
+        uiTxt(10, y0 + 60, 1, MC_GRAY, "en la carpeta /xrtbox/programas.");
+      } else {
+        if (mSel >= (int)mProgs.size()) mSel = (int)mProgs.size() - 1;
+        if (mSel < mTop) mTop = mSel;
+        if (mSel >= mTop + LIST_ROWS) mTop = mSel - LIST_ROWS + 1;
+        for (int i = 0; i < LIST_ROWS && mTop + i < (int)mProgs.size(); i++) {
+          int k = mTop + i, y = y0 + i * 24;
+          std::string nm = mBaseName(mProgs[k]);
+          size_t dot = nm.rfind('.');
+          if (dot != std::string::npos) nm.resize(dot);
+          if (nm.size() > 18) nm.resize(18);
+          if (k == mSel) {
+            uiAdd(UI_FILL, 2, y, LCD_W - 4, 23, MC_SEL, 0, 0, nullptr, 0);
+            uiAdd(UI_BOX, 2, y, LCD_W - 4, 23, MC_NEON, 0, 0, nullptr, 0);
+          }
+          uiAdd(UI_HIT, 2, y, LCD_W - 4, 23, 0, 0, 0, nullptr, (uint8_t)(ACT_ROW0 + i));   // tocar la fila la elige
+          uiTxt(8, y + 5, 2, k == mSel ? MC_WHITE : 0xC618, nm.c_str());
+        }
+        snprintf(b, sizeof b, "%d/%d", mSel + 1, (int)mProgs.size());
+        uiTxt(LCD_W - 6 - (int)strlen(b) * 6, 32, 1, MC_GRAY, b);
+      }
+      // aviso
+      if (mMsg[0] && millis() - mMsgT < 8000) {
+        char l1[41], l2[41];
+        snprintf(l1, sizeof l1, "%.40s", mMsg);
+        snprintf(l2, sizeof l2, "%.40s", strlen(mMsg) > 40 ? mMsg + 40 : "");
+        uiTxt(2, 212, 1, mMsgCol, l1);
+        if (l2[0]) uiTxt(2, 222, 1, mMsgCol, l2);
+      }
+      uiBtn(4, 236, 50, 38, "\x01", ACT_UP);
+      uiBtn(58, 236, 50, 38, "\x02", ACT_DOWN);
+      uiBtn(112, 236, 124, 38, "ESCLAVO", ACT_TARGET);
+      uiBtn(4, 278, 96, 38, "\x03CARGAR", ACT_LOAD, MC_GREEN);
+      uiBtn(104, 278, 72, 38, "\x04PARA", ACT_STOP, MC_RED);
+      uiBtn(180, 278, 56, 38, "MENU", ACT_MENU);
+      break;
+    }
+    case SCR_TARGET: {
+      uiTitle("ELEGIR ESCLAVO");
+      int y = 34;
+      auto row = [&](const char* t, uint8_t act, bool cur) {
+        uiBtn(4, y, LCD_W - 8, 30, t, act, cur ? MC_GREEN : MC_NEON, 2);
+        y += 34;
+      };
+      row("POR CABLE", ACT_TGT_CABLE, mTarget == MT_CABLE);
+      row("ESTE MAESTRO", ACT_TGT_LOCAL, mTarget == MT_LOCAL);
+      for (size_t i = 0; i < mFound.size() && i < 4; i++) {
+        snprintf(b, sizeof b, "BT %.15s", mFound[i].name.c_str());
+        row(b, (uint8_t)(ACT_TGT_BLE0 + i), mTarget == MT_BLE && mFound[i].addr == mBleAddr);
+      }
+      if (mFound.empty() && mTarget == MT_BLE) {
+        snprintf(b, sizeof b, "BT %.15s", mBleName.c_str());
+        row(b, ACT_NONE, true);
+      }
+      uiTxt(4, y + 2, 1, MC_GRAY, "Cable: IO27 (conector SPI) a RX del");
+      uiTxt(4, y + 12, 1, MC_GRAY, "esclavo, IO35 (expansion) a su TX y");
+      uiTxt(4, y + 22, 1, MC_GRAY, "GND con GND. 230400 baudios.");
+      uiBtn(4, 278, 112, 38, mBusy ? "BUSCANDO" : "BUSCAR BT", ACT_SCAN);
+      uiBtn(124, 278, 112, 38, "VOLVER", ACT_BACK);
+      break;
+    }
+    case SCR_CONSOLE: {
+      uiTitle("CONSOLA");
+      portENTER_CRITICAL(&mConMux);
+      int n = mConN, h = mConHead;
+      static char lines[CON_LINES][CON_COLS + 1];
+      for (int i = 0; i < n; i++) memcpy(lines[i], mCon[(h - n + i + CON_LINES * 2) % CON_LINES], CON_COLS + 1);
+      portEXIT_CRITICAL(&mConMux);
+      int vis = 30, from = n > vis ? n - vis : 0;
+      for (int i = from; i < n; i++) uiTxt(0, 30 + (i - from) * 8, 1, MC_GREEN, lines[i]);
+      if (n == 0) uiTxt(4, 40, 1, MC_GRAY, "(sin salida todavia)");
+      uiBtn(4, 278, 112, 38, "LIMPIAR", ACT_CLEAR);
+      uiBtn(124, 278, 112, 38, "VOLVER", ACT_BACK);
+      break;
+    }
+    case SCR_MENU: {
+      uiTitle("MENU");
+      static const char* items[] = {"CONSOLA", "EJECUTAR OTRA VEZ", "VER FOTO", "VER VIDEO", "RELEER LA SD", "CALIBRAR TACTIL", "GIRAR 180", "INVERTIR COLORES"};
+      static const uint8_t acts[] = {ACT_CONSOLE, ACT_RUN, ACT_PHOTO, ACT_VIDEO, ACT_RESCAN, ACT_CAL, ACT_FLIP, ACT_INVERT};
+      for (int i = 0; i < 8; i++) uiBtn(4, 30 + i * 31, LCD_W - 8, 28, items[i], acts[i], MC_NEON, 2);
+      uiBtn(4, 282, LCD_W - 8, 34, "VOLVER", ACT_BACK);
+      break;
+    }
+    case SCR_CAL: {
+      static const int tx[3] = {30, LCD_W - 30, 30}, ty[3] = {30, 30, LCD_H - 30};
+      uiTxt(24, 140, 2, MC_WHITE, "Toca el centro");
+      uiTxt(24, 162, 2, MC_WHITE, "de la cruz");
+      snprintf(b, sizeof b, "%d de 3", mCalStep + 1);
+      uiTxt(84, 190, 2, MC_GRAY, b);
+      uiAdd(UI_CROSS, tx[mCalStep], ty[mCalStep], 28, 28, MC_GREEN, 0, 0, nullptr, 0);
+      break;
+    }
+  }
+  // solo se redibuja si algo cambio
+  xSemaphoreTake(uiMtx, portMAX_DELAY);
+  bool same = uiN == mElN && memcmp(uiEls, mEls, sizeof(UiEl) * mElN) == 0;
+  if (!same) {
+    memcpy(uiEls, mEls, sizeof(UiEl) * mElN);
+    uiN = mElN;
+    uiDirty.store(true);
+  }
+  xSemaphoreGive(uiMtx);
+  if (!same) lcdWake();
+}
+
+static int mHit(int x, int y) {
+  for (int i = mElN - 1; i >= 0; i--) {
+    if (!mActs[i]) continue;
+    const UiEl& e = mEls[i];
+    if (x >= e.x && x < e.x + e.w && y >= e.y && y < e.y + e.h) return mActs[i];
+  }
+  return ACT_NONE;
+}
+
+// ---- acciones ----
+static void mShowBusy(const char* t) {
+  mBusy = true;
+  snprintf(mBusyTxt, sizeof mBusyTxt, "%s", t);
+  mBuild();
+}
+
+static void mLoadSelected() {
+  if (mProgs.empty()) { mSetMsg(MC_RED, "No hay programas en la SD"); return; }
+  const std::string& path = mProgs[mSel];
+  File f = SD.open(path.c_str(), FILE_READ);
+  if (!f) { mSetMsg(MC_RED, "No se pudo leer %s", mBaseName(path).c_str()); return; }
+  size_t sz = f.size();
+  if (sz == 0 || sz > MAX_PROGRAM) {
+    f.close();
+    mSetMsg(MC_RED, "%s es demasiado grande (max %u KB)", mBaseName(path).c_str(), (unsigned)(MAX_PROGRAM / 1024));
+    return;
+  }
+  std::string code;
+  code.resize(sz);
+  size_t rd = f.read((uint8_t*)&code[0], sz);
+  f.close();
+  if (rd != sz) { mSetMsg(MC_RED, "Error leyendo la SD"); return; }
+  std::string name = mBaseName(path);
+  size_t dot = name.rfind('.');
+  if (dot != std::string::npos) name.resize(dot);
+  if (mTarget == MT_LOCAL) {   // lo ejecuta el propio maestro
+    mConClear();
+    if (submitProgram(name, code)) mSetMsg(MC_GREEN, "Ejecutando %s en el maestro", name.c_str());
+    return;
+  }
+  if (!mConnected()) {
+    mSetMsg(MC_RED, mTarget == MT_BLE ? "El esclavo no esta conectado por Bluetooth" : "El esclavo no responde por el cable");
+    return;
+  }
+  char hdr[96];
+  snprintf(hdr, sizeof hdr, "%u|%x|%s", (unsigned)code.size(), (unsigned)crc32((const uint8_t*)code.data(), code.size()), name.c_str());
+  mShowBusy("ENVIANDO 0%");
+  mConClear();
+  bool ok = mSend('B', (const uint8_t*)hdr, strlen(hdr));
+  size_t ch = mChunk(), last = 0;
+  for (size_t off = 0; ok && off < code.size(); off += ch) {
+    size_t n = code.size() - off < ch ? code.size() - off : ch;
+    ok = mSend('D', (const uint8_t*)code.data() + off, n);
+    size_t pc = (off + n) * 100 / code.size();
+    if (pc >= last + 20) {
+      last = pc;
+      snprintf(mBusyTxt, sizeof mBusyTxt, "ENVIANDO %u%%", (unsigned)pc);
+      mBuild();
+    }
+  }
+  if (ok) ok = mSend('E', nullptr, 0);
+  mBusy = false;
+  if (ok) mSetMsg(MC_GREEN, "Enviado %s (%u bytes)", name.c_str(), (unsigned)code.size());
+  else mSetMsg(MC_RED, "Fallo el envio: revisa el cable o el Bluetooth");
+}
+
+static void mCalTap(int rx, int ry) {
+  mCalRaw[mCalStep][0] = rx;
+  mCalRaw[mCalStep][1] = ry;
+  if (++mCalStep < 3) {
+    mBuild();
+    return;
+  }
+  // TL -> TR cambia la x de la pantalla; TL -> BL cambia la y
+  int dx = mCalRaw[1][0] - mCalRaw[0][0], dy = mCalRaw[1][1] - mCalRaw[0][1];
+  TCal c;
+  memset(&c, 0, sizeof c);
+  c.swap = abs(dy) > abs(dx);
+  auto sel = [&](int i) { return (float)mCalRaw[i][c.swap ? 1 : 0]; };
+  auto oth = [&](int i) { return (float)mCalRaw[i][c.swap ? 0 : 1]; };
+  float d1 = sel(1) - sel(0), d2 = oth(2) - oth(0);
+  mCalStep = 0;
+  if (fabsf(d1) < 300 || fabsf(d2) < 300) {
+    mSetMsg(MC_RED, "Calibracion dudosa: vuelve a probar");
+    mBuild();
+    return;
+  }
+  c.ax = (LCD_W - 60) / d1;
+  c.bx = 30 - c.ax * sel(0);
+  c.ay = (LCD_H - 60) / d2;
+  c.by = 30 - c.ay * oth(0);
+  c.flip = lcdFlip;
+  c.ok = 1;
+  tcal = c;
+  mSaveSettings();
+  mScr = SCR_HOME;
+  mSetMsg(MC_GREEN, "Tactil calibrado");
+  mBuild();
+}
+
+static void mApplyDisplay() {   // giro y colores: la pantalla se reinicia la proxima vez que se dibuje
+  lcdPanelReady = false;
+  lcdOrientNow = -1;
+  lcdRedraw.store(true);
+}
+
+static void mAction(int act) {
+  switch (act) {
+    case ACT_UP:
+      if (mSel > 0) mSel--;
+      break;
+    case ACT_DOWN:
+      if (mSel + 1 < (int)mProgs.size()) mSel++;
+      break;
+    case ACT_TARGET:
+      mScr = SCR_TARGET;
+      break;
+    case ACT_LOAD:
+      mLoadSelected();
+      break;
+    case ACT_STOP:
+      if (mTarget == MT_LOCAL) {
+        cmdStop.store(true);
+        interp.requestStop();
+      } else if (!mSend('S', nullptr, 0)) {
+        mSetMsg(MC_RED, "El esclavo no responde");
+      }
+      break;
+    case ACT_RUN:
+      if (mTarget == MT_LOCAL) {
+        cmdRun.store(true);
+        interp.requestStop();
+      } else if (!mSend('R', nullptr, 0)) {
+        mSetMsg(MC_RED, "El esclavo no responde");
+      }
+      mScr = SCR_HOME;
+      break;
+    case ACT_MENU:
+      mScr = SCR_MENU;
+      break;
+    case ACT_CONSOLE:
+      mScr = SCR_CONSOLE;
+      break;
+    case ACT_BACK:
+      mScr = SCR_HOME;
+      break;
+    case ACT_CLEAR:
+      mConClear();
+      break;
+    case ACT_SCAN:
+      mShowBusy("BUSCANDO...");
+      mBleScan();
+      mBusy = false;
+      if (mFound.empty()) mSetMsg(MC_AMBER, "No se encontro ningun X-RTbox por Bluetooth");
+      break;
+    case ACT_TGT_CABLE:
+      mTarget = MT_CABLE;
+      mOpenTarget();
+      mSaveSettings();
+      mScr = SCR_HOME;
+      mSetMsg(MC_WHITE, "Esclavo por cable: esperando respuesta");
+      break;
+    case ACT_TGT_LOCAL:
+      mTarget = MT_LOCAL;
+      mOpenTarget();
+      mSaveSettings();
+      mScr = SCR_HOME;
+      break;
+    case ACT_PHOTO:
+      if (!MFS.exists(IMG_PATH)) {
+        mSetMsg(MC_AMBER, "No hay foto: mandala desde la app (ALMACEN)");
+        mScr = SCR_HOME;
+        break;
+      }
+      lcdShowMedia.store(true);
+      lcdRedraw.store(true);
+      lcdWake();
+      mScr = SCR_HOME;
+      return;
+    case ACT_VIDEO:
+      if (!MFS.exists(VID_PATH)) {
+        mSetMsg(MC_AMBER, "No hay video: mandalo desde la app (ALMACEN)");
+        mScr = SCR_HOME;
+        break;
+      }
+      lcdShowMedia.store(true);
+      lcdWantVideo.store(true);
+      lcdWake();
+      mScr = SCR_HOME;
+      return;
+    case ACT_RESCAN:
+      mShowBusy("LEYENDO LA SD");
+      mSdMount();
+      mScanSd();
+      mBusy = false;
+      mSetMsg(sdMounted.load() ? MC_GREEN : MC_RED, sdMounted.load() ? "SD: %u programas" : "No se pudo leer la tarjeta SD", (unsigned)mProgs.size());
+      mScr = SCR_HOME;
+      break;
+    case ACT_CAL:
+      mScr = SCR_CAL;
+      mCalStep = 0;
+      break;
+    case ACT_FLIP:
+      lcdFlip = !lcdFlip;
+      mSaveSettings();
+      mApplyDisplay();
+      break;
+    case ACT_INVERT:
+      lcdInvert = !lcdInvert;
+      mSaveSettings();
+      mApplyDisplay();
+      break;
+    default:
+      if (act >= ACT_ROW0 && act < ACT_ROW0 + LIST_ROWS) {
+        int k = mTop + (act - ACT_ROW0);
+        if (k < (int)mProgs.size()) mSel = k;
+      } else if (act >= ACT_TGT_BLE0 && act < ACT_TGT_BLE0 + 4) {
+        size_t i = (size_t)(act - ACT_TGT_BLE0);
+        if (i < mFound.size()) {
+          mTarget = MT_BLE;
+          mBleAddr = mFound[i].addr;
+          mBleType = mFound[i].type;
+          mBleName = mFound[i].name;
+          mOpenTarget();
+          mSaveSettings();
+          mScr = SCR_HOME;
+          mShowBusy("CONECTANDO BT");
+          bool ok = mBleConnect();
+          mBusy = false;
+          if (ok) {
+            char m[8];
+            snprintf(m, sizeof m, "%u", (unsigned)mBleMtu);
+            mBleSend('M', (const uint8_t*)m, strlen(m));
+            mBleSend('I', nullptr, 0);
+            mSetMsg(MC_GREEN, "Conectado a %s", mBleName.c_str());
+          } else {
+            mSetMsg(MC_RED, "No se pudo conectar con %s", mBleName.c_str());
+          }
+        }
+      }
+      break;
+  }
+  mBuild();
+}
+
+// =====================================================================
+//  Arranque y tarea del maestro
+// =====================================================================
+static void masterSetup() {
+  uiMtx = xSemaphoreCreateMutex();
+  mNoteQ = xQueueCreate(16, sizeof(MNote));
+  mLoadSettings();
+  tpInit();
+  // LED RGB apagado (anodo comun) y altavoz desactivado
+  pinMode(E32_LED_R, OUTPUT);
+  pinMode(E32_LED_G, OUTPUT);
+  pinMode(E32_LED_B, OUTPUT);
+  digitalWrite(E32_LED_R, HIGH);
+  digitalWrite(E32_LED_G, HIGH);
+  digitalWrite(E32_LED_B, HIGH);
+  pinMode(E32_SPK_EN, OUTPUT);
+  digitalWrite(E32_SPK_EN, HIGH);
+  if (mSdMount()) Serial.println("[X-RTbox] Maestro: tarjeta SD montada");
+  else Serial.println("[X-RTbox] Maestro: sin tarjeta SD");
+  mScanSd();
+  mLibChanged.store(false);
+  if (!tcal.ok) mScr = SCR_CAL;   // la primera vez se calibra el tactil
+}
+
+static void masterTask(void*) {
+  if (mTarget != MT_LOCAL) mOpenTarget();
+  mBuild();
+  bool wasDown = false;
+  int downN = 0;
+  uint32_t lastPing = 0, lastInfo = 0, lastUi = 0, lastBleTry = 0;
+  for (;;) {
+    // mensajes del esclavo
+    mCablePoll();
+    MNote nt;
+    while (mNoteQ && xQueueReceive(mNoteQ, &nt, 0) == pdTRUE) mSlaveMsg(nt.d, nt.n);
+    uint32_t now = millis();
+    if (mTarget == MT_CABLE && now - lastPing > 1500) {   // mantiene vivo el enlace (el esclavo contesta)
+      lastPing = now;
+      mCableFrame(now - lastInfo > 4000 ? 'I' : 'P', nullptr, 0);
+      if (now - lastInfo > 4000) lastInfo = now;
+    }
+    if (mTarget == MT_BLE && !mBleUp.load() && now - lastBleTry > 15000 && mScr == SCR_HOME) {   // reconexion
+      lastBleTry = now;
+      if (mBleConnect()) {
+        char m[8];
+        snprintf(m, sizeof m, "%u", (unsigned)mBleMtu);
+        mBleSend('M', (const uint8_t*)m, strlen(m));
+        mBleSend('I', nullptr, 0);
+      }
+      mUiNeed.store(true);
+    }
+    if (mLibChanged.exchange(false)) {
+      mScanSd();
+      mUiNeed.store(true);
+    }
+    // tactil
+    bool media = lcdShowMedia.load() || lcdWantVideo.load() || lcdScopeOn.load();
+    int x = 0, y = 0, rx = 0, ry = 0;
+    bool down = mScr == SCR_CAL ? tpRaw(rx, ry) : tpRead(x, y);
+    if (down) {
+      downN++;
+      if (downN == 2 && !wasDown) {   // toque (dos lecturas seguidas)
+        wasDown = true;
+        if (lcdScopeOn.load()) {
+          // el osciloscopio lo maneja el movil
+        } else if (media) {
+          lcdShowMedia.store(false);
+          lcdWantVideo.store(false);
+          lcdRedraw.store(true);
+          lcdWake();
+          mUiNeed.store(true);
+        } else if (mScr == SCR_CAL) {
+          mCalTap(rx, ry);
+        } else {
+          int act = mHit(x, y);
+          if (act) mAction(act);
+        }
+      }
+    } else {
+      downN = 0;
+      wasDown = false;
+    }
+    // la interfaz: al cambiar algo, y cada segundo (estado y consola)
+    bool tick = now - lastUi > 1000;
+    if (!media && (mUiNeed.exchange(false) || (mScr == SCR_CONSOLE && mConDirty.exchange(false)) || tick)) {
+      if (tick) lastUi = now;
+      mBuild();
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}

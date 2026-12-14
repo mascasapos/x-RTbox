@@ -115,11 +115,24 @@ public class EspLink {
 
         /** Resumen del osciloscopio que dibuja la placa en su pantalla (medidas de cada pin). */
         void onLcdScope(LcdScopeInfo info);
+
+        /** Lista de programas de la tarjeta SD del maestro (ESP32-32E). */
+        void onMasterLibrary(LibraryInfo info);
+    }
+
+    /** Programas en la SD del maestro (mensajes x del firmware). */
+    public static final class LibraryInfo {
+        public boolean sd;
+        public int count;
+        public long freeKb, totalKb;
+        public final List<String> names = new ArrayList<>();
+        public final List<Long> sizes = new ArrayList<>();
     }
 
     // Placas que la app reconoce por el firmware X-RTbox que llevan
     public static final String BOARD_WS147 = "waveshare_esp32c6_lcd147";
     public static final String BOARD_FEATHER_C6 = "adafruit_feather_esp32c6";
+    public static final String BOARD_E32 = "elegoo_esp32_32e_28";   // ELEGOO / LCDWIKI ESP32-32E 2,8" (el MAESTRO)
     public static final int SCREEN_W = 172, SCREEN_H = 320;   // pantalla de la Waveshare ESP32-C6-LCD-1.47
 
     /** Nombre legible de una placa (lo que manda el firmware). */
@@ -128,6 +141,7 @@ public class EspLink {
         switch (id) {
             case BOARD_WS147: return "Waveshare ESP32-C6-LCD-1.47";
             case BOARD_FEATHER_C6: return "Adafruit Feather ESP32-C6";
+            case BOARD_E32: return "ESP32-32E 2,8\" (maestro)";
             case "esp32": return "ESP32";
             case "esp32s3": return "ESP32-S3";
             case "esp32c3": return "ESP32-C3";
@@ -140,7 +154,21 @@ public class EspLink {
     public static String firmwareForBoard(String id) {
         if (BOARD_WS147.equals(id)) return "esp32c6-ws147";
         if (BOARD_FEATHER_C6.equals(id)) return "esp32c6-feather";
+        if (BOARD_E32.equals(id)) return "esp32-32e";
         return "";
+    }
+
+    /** Pines del cable al maestro que se proponen para cada placa esclava (RX, TX). */
+    public static int[] defaultSlavePins(String boardOrChip) {
+        if (boardOrChip == null) return new int[]{16, 17};
+        switch (boardOrChip) {
+            case "esp32s3": return new int[]{18, 17};
+            case "esp32c3": return new int[]{20, 21};
+            case "esp32c6":
+            case BOARD_WS147:
+            case BOARD_FEATHER_C6: return new int[]{17, 16};
+            default: return new int[]{16, 17};
+        }
     }
 
     /** Captura del osciloscopio: muestras 0..255 (0..3,3 V) de cada pin activo. */
@@ -230,6 +258,7 @@ public class EspLink {
     private String remoteProgram = "";
     private String remoteFw = null;       // version del firmware del ESP32 (null = aun no se sabe)
     private String remoteBoard = "";      // placa que dice el firmware (p. ej. waveshare_esp32c6_lcd147)
+    private String remoteRole = "";       // M (maestro), S<rx>,<tx> (esclavo con cable) o vacio
     // imagen para la pantalla de la placa
     private boolean imageSending = false;
     private int imageFrames = 0;
@@ -655,6 +684,7 @@ public class EspLink {
         remoteFw = null;
         remoteUsbRx = 0;
         remoteBoard = "";
+        remoteRole = "";
         screenStatus = null;
         fwWarned = false;
         main.removeCallbacks(connectTimeout);
@@ -729,6 +759,7 @@ public class EspLink {
         remoteFw = null;
         remoteUsbRx = 0;
         remoteBoard = "";
+        remoteRole = "";
         screenStatus = null;
         fwWarned = false;
     }
@@ -1241,6 +1272,7 @@ public class EspLink {
         remoteFw = null;
         remoteUsbRx = 0;
         remoteBoard = "";
+        remoteRole = "";
         screenStatus = null;
         fwWarned = false;
         appendLine("» Conectando por USB-C (" + deviceName + ")...", KIND_SYS);
@@ -1354,6 +1386,7 @@ public class EspLink {
             remoteFw = null;
             remoteUsbRx = 0;
             remoteBoard = "";
+            remoteRole = "";
             screenStatus = null;
             fwWarned = false;
         }
@@ -1400,8 +1433,104 @@ public class EspLink {
     }
 
     /** true si la placa enlazada tiene pantalla (y el firmware X-RTbox la controla). */
+    /** Ancho y alto de la pantalla de la placa enlazada (vertical). */
+    public int screenW() {
+        return BOARD_E32.equals(remoteBoard) ? 240 : SCREEN_W;
+    }
+
+    public int screenH() {
+        return SCREEN_H;
+    }
+
+    /** Papel en el enlace maestro-esclavo: "M", "S<rx>,<tx>" o "" (de la trama T). */
+    public String getRemoteRole() {
+        return link == LINK_READY ? remoteRole : "";
+    }
+
+    /** Ya se sabe que placa y firmware hay al otro lado (llego la trama T). */
+    public boolean knowsRemote() {
+        return link == LINK_READY && remoteFw != null;
+    }
+
+    public boolean isMaster() {
+        return link == LINK_READY && BOARD_E32.equals(remoteBoard);
+    }
+
+    /** Activa el modo esclavo por cable en la placa enlazada (rx o tx -1 = sin cable). */
+    public void configureSlave(int rx, int tx) {
+        if (link != LINK_READY) return;
+        enqueue(("Xc" + rx + "|" + tx).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Pide al maestro la lista de programas de su SD (llega en onMasterLibrary). */
+    public void requestLibrary() {
+        if (isMaster()) enqueue("Xl".getBytes(StandardCharsets.UTF_8));
+    }
+
+    public void deleteFromLibrary(String fileName) {
+        if (isMaster()) enqueue(("Xd" + fileName).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Copia programas (nombre y codigo) a la SD del maestro. Devuelve cuantos se encolaron. */
+    public int copyToMasterSd(List<String> names, List<String> codes) {
+        if (!isMaster() || sending || imageSending || videoSending || flashing) return 0;
+        int n = 0;
+        int chunk = transport == TRANSPORT_USB ? USB_CHUNK : Math.max(19, Math.min(mtu - 4, 500));
+        for (int i = 0; i < names.size(); i++) {
+            byte[] data = codes.get(i).getBytes(StandardCharsets.UTF_8);
+            if (data.length == 0 || data.length > 32 * 1024) continue;
+            CRC32 crc = new CRC32();
+            crc.update(data);
+            queue.add(("L" + data.length + "|" + Long.toHexString(crc.getValue()) + "|" + names.get(i)).getBytes(StandardCharsets.UTF_8));
+            for (int off = 0; off < data.length; off += chunk) {
+                int m = Math.min(chunk, data.length - off);
+                byte[] f = new byte[m + 1];
+                f[0] = 'D';
+                System.arraycopy(data, off, f, 1, m);
+                queue.add(f);
+            }
+            queue.add(new byte[]{'E'});
+            n++;
+        }
+        queue.add("Xl".getBytes(StandardCharsets.UTF_8));
+        appendLine("» Copiando " + n + " programas a la SD del maestro...", KIND_SYS);
+        pump();
+        return n;
+    }
+
+    private LibraryInfo libBuilding = null;
+
+    private void libraryFrame(String f) {
+        if (f.isEmpty()) return;
+        try {
+            if (f.charAt(0) == 'l') {
+                String[] p = f.substring(1).split("\\|", -1);
+                LibraryInfo in = new LibraryInfo();
+                in.count = Integer.parseInt(p[0].trim());
+                in.freeKb = p.length > 1 ? Long.parseLong(p[1].trim()) : 0;
+                in.totalKb = p.length > 2 ? Long.parseLong(p[2].trim()) : 0;
+                in.sd = p.length > 3 && "1".equals(p[3].trim());
+                libBuilding = in;
+            } else if (f.charAt(0) == 'p' && libBuilding != null) {
+                String body = f.substring(1);
+                int k = body.lastIndexOf('|');
+                libBuilding.names.add(k >= 0 ? body.substring(0, k) : body);
+                libBuilding.sizes.add(k >= 0 ? Long.parseLong(body.substring(k + 1).trim()) : 0L);
+            } else {
+                return;
+            }
+        } catch (RuntimeException e) {
+            return;
+        }
+        if (libBuilding != null && libBuilding.names.size() >= libBuilding.count) {
+            LibraryInfo done = libBuilding;
+            libBuilding = null;
+            for (Listener l : new ArrayList<>(listeners)) l.onMasterLibrary(done);
+        }
+    }
+
     public boolean hasScreen() {
-        return link == LINK_READY && BOARD_WS147.equals(remoteBoard);
+        return link == LINK_READY && (BOARD_WS147.equals(remoteBoard) || BOARD_E32.equals(remoteBoard));
     }
 
     public boolean isImageSending() {
@@ -1782,7 +1911,8 @@ public class EspLink {
                         @Override
                         public byte[] load(String asset) throws IOException {
                             if (special.isEmpty()) return loadFirmware(asset);
-                            if (!"esp32c6".equals(asset)) {
+                            String needChip = special.substring(0, special.indexOf('-'));
+                            if (!needChip.equals(asset)) {
                                 throw new EspFlasher.FlashException("La placa conectada lleva un " + boardName(asset)
                                         + ", no es una " + boardName(board) + ". Vuelve a instalar eligiendo \"Según el chip\".");
                             }
@@ -1867,6 +1997,9 @@ public class EspLink {
             case 'q':
                 lcdScopeFrame(new String(payload, StandardCharsets.UTF_8));
                 break;
+            case 'x':   // biblioteca de la SD del maestro
+                libraryFrame(new String(payload, StandardCharsets.UTF_8));
+                break;
             case 'T': {
                 String s = new String(payload, StandardCharsets.UTF_8);
                 String[] p = s.split("\\|", -1);
@@ -1884,6 +2017,7 @@ public class EspLink {
                 } catch (NumberFormatException e) {
                     remoteUsbRx = 0;
                 }
+                remoteRole = p.length > 6 ? p[6].trim() : "";
                 if (commandPending) {
                     commandPending = false;
                     main.removeCallbacks(commandTimeout);

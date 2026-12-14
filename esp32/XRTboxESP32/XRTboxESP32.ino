@@ -62,6 +62,8 @@
 // Placa: la app la muestra y activa sus funciones propias (p. ej. la imagen en la pantalla)
 #if defined(XRTBOX_WS_C6_LCD147)
 #define XRTBOX_BOARD "waveshare_esp32c6_lcd147"
+#elif defined(XRTBOX_E32R28T)
+#define XRTBOX_BOARD "elegoo_esp32_32e_28"
 #elif defined(ARDUINO_VARIANT)
 #define XRTBOX_BOARD ARDUINO_VARIANT
 #else
@@ -71,6 +73,10 @@
 // Waveshare ESP32-C6-LCD-1.47: pantalla ST7789 de 172x320 por SPI
 #if defined(XRTBOX_WS_C6_LCD147)
 #define XRT_LCD 1
+#define XRT_WS147 1
+#define XRT_E32 0
+#define LCD_ILI9341 0
+#define LCD_SHARED_SPI 1   // los programas que usan SPI comparten el bus con la pantalla
 #define LCD_MOSI 6
 #define LCD_SCLK 7
 #define LCD_CS 14
@@ -83,8 +89,57 @@
 #define LCD_YOFF 0
 #define TF_MISO 5
 #define TF_CS 4
+#define LCD_MAD_V 0x00   // MADCTL vertical
+#define LCD_MAD_H 0x70   // MADCTL horizontal (osciloscopio)
+#define LCD_INVERT_DEF 1 // panel IPS: colores invertidos
+// ELEGOO / LCDWIKI ESP32-32E de 2,8" (E32R28T): ILI9341 de 240x320, tactil XPT2046 y microSD.
+// Es el MAESTRO: guarda programas en la SD y controla a los esclavos por cable o Bluetooth.
+#elif defined(XRTBOX_E32R28T)
+#define XRT_LCD 1
+#define XRT_WS147 0
+#define XRT_E32 1
+#define LCD_ILI9341 1
+#define LCD_SHARED_SPI 0   // la pantalla va en su propio bus (HSPI); el SPI de los programas es el de la SD
+#define LCD_MOSI 13
+#define LCD_SCLK 14
+#define LCD_MISO 12
+#define LCD_CS 15
+#define LCD_DC 2
+#define LCD_RST -1         // el reset de la pantalla es el EN del ESP32
+#define LCD_BL 21
+#define LCD_W 240
+#define LCD_H 320
+#define LCD_XOFF 0
+#define LCD_YOFF 0
+#define LCD_MAD_V 0x48     // MX + BGR (vertical)
+#define LCD_MAD_H 0x28     // MV + BGR (horizontal)
+#define LCD_INVERT_DEF 0
+#define TP_CLK 25          // tactil resistivo XPT2046 (bus propio)
+#define TP_DIN 32
+#define TP_DOUT 39
+#define TP_CS 33
+#define TP_IRQ 36
+#define SD_CS 5            // microSD en el SPI de siempre (VSPI): 18, 19, 23
+#define SD_SCK 18
+#define SD_MISO 19
+#define SD_MOSI 23
+#define E32_LED_R 22       // LED RGB de anodo comun (se enciende con LOW)
+#define E32_LED_G 16
+#define E32_LED_B 17
+#define E32_SPK 26         // altavoz (DAC) y su habilitacion (activa a nivel bajo)
+#define E32_SPK_EN 4
+#define E32_BAT 34
+#define E32_SPI_CS 27      // CS del conector SPI (cable TX del maestro)
+#define E32_EXP 35         // conector de expansion, solo entrada (cable RX del maestro)
 #else
 #define XRT_LCD 0
+#define XRT_WS147 0
+#define XRT_E32 0
+#endif
+#define XRT_MASTER XRT_E32
+#include <Preferences.h>
+#if XRT_E32
+#include <SD.h>
 #endif
 #if XRT_LCD
 #include <new>
@@ -193,6 +248,7 @@ class Ring {
 
 static Ring<4096> consoleOut;   // salida del programa -> movil
 static Ring<1024> progInput;    // entrada Serial del programa (consola del movil o USB)
+static void linkWrite(const char* s, size_t n);   // salida del programa por el cable (esclavo) o a la consola del maestro
 
 // ---------------------------------------------------------------------
 //  Estado compartido
@@ -213,6 +269,7 @@ struct RxState {
   size_t expected = 0;
   uint32_t crc = 0;
   bool active = false;
+  bool toLib = false;   // programa para la biblioteca de la SD del maestro (no se ejecuta)
 };
 static RxState bleRx, usbRx;
 
@@ -223,9 +280,30 @@ static const size_t USB_RX_BUF = 4096;   // buffer de recepcion por USB (por def
 // osciloscopio dibujado en la pantalla de la placa (lo controla el movil)
 struct LcdScopeCfg { uint32_t divUs; int trig; int chan; int mvDiv; bool run; int dest; };
 struct ScText { int x, y; uint16_t c; char t[48]; };   // texto del osciloscopio de la pantalla
+// elementos de la interfaz del maestro (rectangulos y textos que dibuja la tarea de la pantalla)
+struct UiEl { int16_t x, y, w, h; uint16_t c, c2; uint8_t kind, scale; char t[42]; };
 static void lcdProgramWantsSpi();
 static void lcdProgramDoneSpi();
 #endif
+#if XRT_E32
+static std::atomic<bool> sdMounted(false);      // tarjeta microSD montada
+static std::atomic<bool> masterCableOn(false);  // el maestro usa el cable (pines 27 y 35)
+#endif
+
+// Enlace por cable maestro-esclavo: UART con las mismas tramas que el USB (0x1E tipo base64 \n).
+// En los esclavos se activa desde la app (pines guardados en la memoria); el maestro lo usa como cliente.
+static std::atomic<int> linkRxPin(-1), linkTxPin(-1);
+static uint32_t linkBaud = 230400;
+static std::atomic<uint32_t> lastLinkFrame(0);
+static std::atomic<bool> linkSeen(false);
+static RxState linkRx;
+static bool linkActive() {   // un maestro nos habla por el cable
+#if XRT_MASTER
+  return false;
+#else
+  return linkSeen.load() && (uint32_t)(millis() - lastLinkFrame.load()) < 6000u;
+#endif
+}
 
 // La app esta conectada por USB si ha mandado alguna trama hace poco
 static std::atomic<uint32_t> lastUsbFrame(0);
@@ -288,7 +366,7 @@ static void sendCtl(char type, const char* fmt, ...) {
   va_end(ap);
   bool usb = usbAppActive();
   if (!usb) Serial.printf("[X-RTbox] %s\n", m.text);
-  if (ctlQueue && (bleConnected.load() || usb)) xQueueSend(ctlQueue, &m, 0);
+  if (ctlQueue && (bleConnected.load() || usb || linkActive())) xQueueSend(ctlQueue, &m, 0);
 }
 
 static void sendState() {
@@ -297,8 +375,15 @@ static void sendState() {
   getProgName(n, sizeof n);
   int st = progState.load();
   // el ultimo campo es el buffer de recepcion por USB: con uno grande la app manda trozos mas grandes (foto y video)
-  sendCtl('T', "%s|%s|%u|%s|%s|%u", names[st < 0 || st > 4 ? 0 : st], n, (unsigned)ESP.getFreeHeap(), XRTBOX_FW_VERSION, XRTBOX_BOARD,
-          (unsigned)USB_RX_BUF);
+  // y el ultimo, el papel en el enlace maestro-esclavo: M (maestro), S<rx>,<tx> (esclavo con cable) o nada
+  char role[16] = "";
+#if XRT_MASTER
+  strcpy(role, "M");
+#else
+  if (linkRxPin.load() >= 0) snprintf(role, sizeof role, "S%d,%d", linkRxPin.load(), linkTxPin.load());
+#endif
+  sendCtl('T', "%s|%s|%u|%s|%s|%u|%s", names[st < 0 || st > 4 ? 0 : st], n, (unsigned)ESP.getFreeHeap(), XRTBOX_FW_VERSION, XRTBOX_BOARD,
+          (unsigned)USB_RX_BUF, role);
 }
 
 // ---------------------------------------------------------------------
@@ -584,6 +669,26 @@ class EspHal : public minic::Hal {
       return perr;
     }
 #endif
+#if XRT_E32
+    if (pin == LCD_MISO) { snprintf(perr, sizeof perr, "el pin %d lo usa la pantalla de la placa", pin); return perr; }
+    if (pin == TP_CLK || pin == TP_DIN || pin == TP_DOUT || pin == TP_CS || pin == TP_IRQ) {
+      snprintf(perr, sizeof perr, "el pin %d lo usa el tactil de la pantalla", pin);
+      return perr;
+    }
+    if (pin == SD_CS || pin == SD_SCK || pin == SD_MISO || pin == SD_MOSI) {
+      snprintf(perr, sizeof perr, "el pin %d es de la tarjeta SD (18, 19 y 23 se usan con SPI.begin())", pin);
+      return perr;
+    }
+    if ((pin == E32_SPI_CS || pin == E32_EXP) && masterCableOn.load()) {
+      snprintf(perr, sizeof perr, "el pin %d es del cable con el esclavo", pin);
+      return perr;
+    }
+#else
+    if (pin >= 0 && (pin == linkRxPin.load() || pin == linkTxPin.load())) {
+      snprintf(perr, sizeof perr, "el pin %d es del cable con el maestro (cambialo en MAESTRO / ESCLAVO)", pin);
+      return perr;
+    }
+#endif
     (void)output;
     return nullptr;
   }
@@ -667,6 +772,7 @@ class EspHal : public minic::Hal {
   void write(const char* s, size_t n) override {
     if (Serial) Serial.write((const uint8_t*)s, n);
     if (bleConnected.load()) consoleOut.write(s, n);
+    linkWrite(s, n);
   }
   // La tarea de comunicacion pasa aqui lo que llega por USB o Bluetooth
   int available() override { return (int)progInput.size(); }
@@ -686,7 +792,9 @@ class EspHal : public minic::Hal {
   }
   uint32_t entropy() override { return esp_random(); }
   int ledBuiltin() override {
-#ifdef LED_BUILTIN
+#if XRT_E32
+    return E32_LED_B;   // LED azul (se enciende con LOW)
+#elif defined(LED_BUILTIN)
     return LED_BUILTIN;
 #else
     return 2;
@@ -694,7 +802,24 @@ class EspHal : public minic::Hal {
   }
 
   int pinConstant(const std::string& n) override {
-#if XRT_LCD
+#if XRT_E32
+    // ESP32-32E: SPI del conector y la SD (CS del conector en 27), LED RGB, altavoz y bateria
+    if (n == "MOSI") return SD_MOSI;
+    if (n == "MISO") return SD_MISO;
+    if (n == "SCK") return SD_SCK;
+    if (n == "SS") return E32_SPI_CS;
+    if (n == "SD_CS") return SD_CS;
+    if (n == "LED_RED" || n == "LED_R") return E32_LED_R;
+    if (n == "LED_GREEN" || n == "LED_G") return E32_LED_G;
+    if (n == "LED_BLUE" || n == "LED_B") return E32_LED_B;
+    if (n == "SPEAKER" || n == "DAC_SPEAKER") return E32_SPK;
+    if (n == "SPEAKER_EN" || n == "AUDIO_EN") return E32_SPK_EN;
+    if (n == "BAT_ADC") return E32_BAT;
+    if (n == "LCD_BL") return LCD_BL;
+    if (n == "LCD_WIDTH") return LCD_W;
+    if (n == "LCD_HEIGHT") return LCD_H;
+#endif
+#if XRT_WS147
     // en esta placa el SPI es el de la pantalla y la tarjeta TF; el I2C va en 19/18 (los 22 y 21 son de la pantalla)
     if (n == "SDA") return 19;
     if (n == "SCL") return 18;
@@ -1540,8 +1665,10 @@ class EspHal : public minic::Hal {
           case NF_WIRE_BEGIN: {
             int argc = n - 1;
             bool ok;
-#if XRT_LCD
+#if XRT_WS147
             if (argc == 0) ok = w->begin(19, 18);
+#elif XRT_E32
+            if (argc == 0) return nfail("en la ESP32-32E elige los pines: Wire.begin(SDA, SCL), por ejemplo Wire.begin(27, 22)");
 #else
             if (argc == 0) ok = w->begin();
 #endif
@@ -1573,9 +1700,20 @@ class EspHal : public minic::Hal {
         int8_t p[4] = {-1, -1, -1, -1};
         for (int k = 0; k < n && k < 4; k++) {
           p[k] = (int8_t)a[k];
+#if XRT_E32
+          if (p[k] == SD_SCK || p[k] == SD_MISO || p[k] == SD_MOSI) continue;   // bus de la SD: se comparte
+#endif
           if (p[k] >= 0 && !pinOk(p[k], k != 1)) return 0;
         }
-#if XRT_LCD
+#if XRT_E32
+        if (n == 0) {   // el del conector SPI, compartido con la tarjeta SD
+          p[0] = SD_SCK;
+          p[1] = SD_MISO;
+          p[2] = SD_MOSI;
+          p[3] = E32_SPI_CS;
+        }
+#endif
+#if XRT_WS147
         if (n == 0) {   // bus compartido con la pantalla y la tarjeta TF
           p[0] = LCD_SCLK;
           p[1] = TF_MISO;
@@ -1583,7 +1721,7 @@ class EspHal : public minic::Hal {
           p[3] = TF_CS;
         }
 #endif
-#if XRT_LCD
+#if LCD_SHARED_SPI
         lcdProgramWantsSpi();   // la pantalla le deja el bus al programa
 #endif
         SPI.begin(p[0], p[1], p[2], p[3]);
@@ -1591,9 +1729,13 @@ class EspHal : public minic::Hal {
         return 0;
       }
       case NF_SPI_END:
+#if XRT_E32
+        if (!sdMounted.load()) SPI.end();   // con la SD montada el bus sigue (es el mismo)
+#else
         SPI.end();
+#endif
         spiUsed = false;
-#if XRT_LCD
+#if LCD_SHARED_SPI
         lcdProgramDoneSpi();
 #endif
         return 0;
@@ -2006,9 +2148,13 @@ class EspHal : public minic::Hal {
       if (wireUsed[b] && w) w->end();
       wireUsed[b] = false;
     }
+#if XRT_E32
+    if (spiUsed && !sdMounted.load()) SPI.end();
+#else
     if (spiUsed) SPI.end();
+#endif
     spiUsed = false;
-#if XRT_LCD
+#if LCD_SHARED_SPI
     lcdProgramDoneSpi();
 #endif
     // canales LEDC configurados con la API de ESP-IDF
@@ -2367,11 +2513,54 @@ static void scopeTask(void*) {
 // ---------------------------------------------------------------------
 static std::atomic<bool> lcdRedraw(false);
 #if XRT_LCD
+// foto y video: en la memoria interna, o en la tarjeta SD (ESP32-32E con tarjeta)
+static fs::FS* mediaFs = &LittleFS;
+#define MFS (*mediaFs)
 static const char* IMG_PATH = "/xrtbox_imagen.rgb";
 static const char* IMG_TMP = "/xrtbox_imagen.tmp";
 static const char* VID_PATH = "/xrtbox_video.xrv";
 static const char* VID_TMP = "/xrtbox_video.tmp";
 static const char* MODE_PATH = "/xrtbox_pantalla.txt";
+static uint64_t mediaTotal() {
+#if XRT_E32
+  if (mediaFs == &SD) return SD.totalBytes();
+#endif
+  return LittleFS.totalBytes();
+}
+static uint64_t mediaUsed() {
+#if XRT_E32
+  if (mediaFs == &SD) return SD.usedBytes();
+#endif
+  return LittleFS.usedBytes();
+}
+#if XRT_E32
+// con tarjeta: todo en la carpeta /xrtbox de la SD
+static void mediaUseSd() {
+  mediaFs = &SD;
+  IMG_PATH = "/xrtbox/imagen.rgb";
+  IMG_TMP = "/xrtbox/imagen.tmp";
+  VID_PATH = "/xrtbox/video.xrv";
+  VID_TMP = "/xrtbox/video.tmp";
+  MODE_PATH = "/xrtbox/pantalla.txt";
+}
+#endif
+// ajustes de la pantalla (la 32E los guarda: girar 180 grados e invertir colores)
+static bool lcdFlip = false;
+static bool lcdInvert = LCD_INVERT_DEF;
+static uint8_t lcdMadV() {
+#if LCD_ILI9341
+  return lcdFlip ? 0x88 : LCD_MAD_V;
+#else
+  return LCD_MAD_V;
+#endif
+}
+static uint8_t lcdMadH() {
+#if LCD_ILI9341
+  return lcdFlip ? 0xE8 : LCD_MAD_H;
+#else
+  return LCD_MAD_H;
+#endif
+}
 static const uint32_t LCD_SPI_HZ = 40000000;
 static const int LCD_NBUF = 3;
 static const size_t LCD_BUFSZ = LCD_W * 32 * 2;   // 32 lineas en vertical, 17 en horizontal
@@ -2526,7 +2715,7 @@ static void lcdQueue(const uint8_t* b, size_t n) {   // pixeles: se envian en se
 
 static void lcdOrient(int o) {
   if (o == lcdOrientNow) return;
-  uint8_t v = o ? 0x70 : 0x00;   // horizontal: filas y columnas cambiadas (como la demo de Waveshare)
+  uint8_t v = o ? lcdMadH() : lcdMadV();   // horizontal: filas y columnas cambiadas
   lcdCmd(0x36, &v, 1);
   lcdOrientNow = o;
 }
@@ -2556,22 +2745,58 @@ static bool lcdStart() {
   lcdIdleSince = millis();
   if (lcdPanelReady) return true;
   pinMode(LCD_DC, OUTPUT);
-  pinMode(LCD_RST, OUTPUT);
   pinMode(LCD_BL, OUTPUT);
   digitalWrite(LCD_DC, HIGH);
   digitalWrite(LCD_BL, LOW);
+  uint8_t v;
+#if LCD_RST >= 0
+  pinMode(LCD_RST, OUTPUT);
   digitalWrite(LCD_RST, LOW);
   delay(20);
   digitalWrite(LCD_RST, HIGH);
   delay(120);
+#endif
+#if LCD_ILI9341
+  // ILI9341 (como la libreria de Adafruit)
+  static const uint8_t ef[] = {0x03, 0x80, 0x02}, cf[] = {0x00, 0xC1, 0x30}, ed[] = {0x64, 0x03, 0x12, 0x81};
+  static const uint8_t e8[] = {0x85, 0x00, 0x78}, cb[] = {0x39, 0x2C, 0x00, 0x34, 0x02}, ea[] = {0x00, 0x00};
+  static const uint8_t c5[] = {0x3E, 0x28}, b1[] = {0x00, 0x18}, b6[] = {0x08, 0x82, 0x27};
+  static const uint8_t gp[] = {0x0F, 0x31, 0x2B, 0x0C, 0x0E, 0x08, 0x4E, 0xF1, 0x37, 0x07, 0x10, 0x03, 0x0E, 0x09, 0x00};
+  static const uint8_t gn[] = {0x00, 0x0E, 0x14, 0x03, 0x11, 0x07, 0x31, 0xC1, 0x48, 0x08, 0x0F, 0x0C, 0x31, 0x36, 0x0F};
+  lcdCmd(0x01, nullptr, 0);   // reset por software (el pin de reset es el EN del ESP32)
+  delay(150);
+  lcdCmd(0xEF, ef, 3);
+  lcdCmd(0xCF, cf, 3);
+  lcdCmd(0xED, ed, 4);
+  lcdCmd(0xE8, e8, 3);
+  lcdCmd(0xCB, cb, 5);
+  v = 0x20; lcdCmd(0xF7, &v, 1);
+  lcdCmd(0xEA, ea, 2);
+  v = 0x23; lcdCmd(0xC0, &v, 1);
+  v = 0x10; lcdCmd(0xC1, &v, 1);
+  lcdCmd(0xC5, c5, 2);
+  v = 0x86; lcdCmd(0xC7, &v, 1);
+  v = lcdMadV(); lcdCmd(0x36, &v, 1);
+  v = 0x00; lcdCmd(0x37, &v, 1);
+  v = 0x55; lcdCmd(0x3A, &v, 1);   // 16 bits por pixel
+  lcdCmd(0xB1, b1, 2);
+  lcdCmd(0xB6, b6, 3);
+  v = 0x00; lcdCmd(0xF2, &v, 1);
+  v = 0x01; lcdCmd(0x26, &v, 1);
+  lcdCmd(0xE0, gp, sizeof gp);
+  lcdCmd(0xE1, gn, sizeof gn);
+  lcdCmd(lcdInvert ? 0x21 : 0x20, nullptr, 0);
+  lcdCmd(0x11, nullptr, 0);   // salir del modo reposo
+  delay(120);
+  lcdCmd(0x29, nullptr, 0);   // pantalla encendida
+#else
   static const uint8_t porch[] = {0x0C, 0x0C, 0x00, 0x33, 0x33};
   static const uint8_t gp[] = {0xF0, 0x00, 0x04, 0x04, 0x04, 0x05, 0x29, 0x33, 0x3E, 0x38, 0x12, 0x12, 0x28, 0x30};
   static const uint8_t gn[] = {0xF0, 0x07, 0x0A, 0x0D, 0x0B, 0x07, 0x28, 0x33, 0x3E, 0x36, 0x14, 0x14, 0x29, 0x32};
   static const uint8_t pw[] = {0xA4, 0xA1};
-  uint8_t v;
   lcdCmd(0x11, nullptr, 0);   // salir del modo reposo
   delay(120);
-  v = 0x00; lcdCmd(0x36, &v, 1);   // vertical, RGB
+  v = lcdMadV(); lcdCmd(0x36, &v, 1);   // vertical, RGB
   v = 0x05; lcdCmd(0x3A, &v, 1);   // 16 bits por pixel
   lcdCmd(0xB2, porch, sizeof porch);
   v = 0x35; lcdCmd(0xB7, &v, 1);
@@ -2584,8 +2809,9 @@ static bool lcdStart() {
   lcdCmd(0xD0, pw, 2);
   lcdCmd(0xE0, gp, sizeof gp);
   lcdCmd(0xE1, gn, sizeof gn);
-  lcdCmd(0x21, nullptr, 0);   // colores invertidos (panel IPS)
+  lcdCmd(lcdInvert ? 0x21 : 0x20, nullptr, 0);   // colores invertidos (panel IPS)
   lcdCmd(0x29, nullptr, 0);   // pantalla encendida
+#endif
   lcdOrientNow = 0;
   lcdPanelReady = true;
   return true;
@@ -2615,7 +2841,7 @@ static void lcdProgramDoneSpi() {
 
 // ---- imagen guardada y logo ----
 static bool lcdDrawImage() {
-  File f = LittleFS.open(IMG_PATH, "r");
+  File f = MFS.open(IMG_PATH, "r");
   if (!f) return false;
   if (f.size() != (size_t)LCD_W * LCD_H * 2) {
     f.close();
@@ -2638,7 +2864,7 @@ static bool lcdDrawImage() {
 // sin imagen: el simbolo de radiactividad en morado sobre negro
 static void lcdDrawLogo() {
   const uint16_t NEON = 0xB13F, DARK = 0x2008;
-  const float cx = LCD_W / 2.0f, cy = LCD_H / 2.0f, R = 70.0f;
+  const float cx = LCD_W / 2.0f, cy = LCD_H / 2.0f, R = LCD_W * 0.41f;
   lcdOrient(0);
   lcdWindow(0, 0, LCD_W - 1, LCD_H - 1);
   const int band = (int)(LCD_BUFSZ / (LCD_W * 2));
@@ -2754,7 +2980,7 @@ static void vidClose() {
 }
 
 static bool vidOpen() {
-  File f = LittleFS.open(VID_PATH, "r");
+  File f = MFS.open(VID_PATH, "r");
   if (!f) return false;
   int w, h, sc, fps, fr;
   uint32_t mx;
@@ -2811,7 +3037,7 @@ static bool vidStep() {
 }
 
 static void lcdSaveMode(bool video) {
-  File f = LittleFS.open(MODE_PATH, "w");
+  File f = MFS.open(MODE_PATH, "w");
   if (f) {
     f.print(video ? "video" : "imagen");
     f.close();
@@ -2819,11 +3045,11 @@ static void lcdSaveMode(bool video) {
 }
 
 static void lcdLoadMode() {
-  File f = LittleFS.open(MODE_PATH, "r");
+  File f = MFS.open(MODE_PATH, "r");
   if (!f) return;
   String s = f.readString();
   f.close();
-  lcdWantVideo.store(strcmp(s.c_str(), "video") == 0 && LittleFS.exists(VID_PATH));
+  lcdWantVideo.store(strcmp(s.c_str(), "video") == 0 && MFS.exists(VID_PATH));
 }
 
 // Para el video y espera a que se cierre su fichero (desde otra tarea)
@@ -2834,26 +3060,26 @@ static void lcdStopVideoSync() {
 }
 
 static void lcdSendStatus() {
-  static const char* names[] = {"logo", "imagen", "video", "osciloscopio", "ocupada"};
+  static const char* names[] = {"logo", "imagen", "video", "osciloscopio", "ocupada", "maestro"};
   int w = 0, h = 0, sc = 0, fps = 0, fr = 0;
   uint32_t mx = 0;
   size_t vbytes = 0;
-  File f = LittleFS.open(VID_PATH, "r");
+  File f = MFS.open(VID_PATH, "r");
   if (f) {
     vbytes = f.size();
     if (!xrvCheck(f, w, h, sc, fps, fr, mx, false)) fr = fps = sc = 0;
     f.close();
   }
-  long avail = (long)LittleFS.totalBytes() - (long)LittleFS.usedBytes() + (long)vbytes - 48L * 1024;
+  long avail = (long)(long)mediaTotal() - (long)(long)mediaUsed() + (long)vbytes - 48L * 1024;
   if (avail < 0) avail = 0;
   int s = lcdShowing.load();
-  sendCtlQuiet('F', "%s|%d|%d|%d|%d|%ld|%d|%u", names[s < 0 || s > 4 ? 0 : s], LittleFS.exists(IMG_PATH) ? 1 : 0,
+  sendCtlQuiet('F', "%s|%d|%d|%d|%d|%ld|%d|%u", names[s < 0 || s > 5 ? 0 : s], MFS.exists(IMG_PATH) ? 1 : 0,
                fr, fps, sc, avail, lcdFps10.load(), (unsigned)vbytes);
 }
 
 // ---- osciloscopio en la pantalla (horizontal, 320x172) ----
-static const int SC_W = 320, SC_H = 172;
-static const int SC_GX = 10, SC_GY = 11, SC_DX = 30, SC_DY = 20;   // rejilla de 10x8 cuadros de 30x20
+static const int SC_W = LCD_H, SC_H = LCD_W;   // en horizontal
+static const int SC_GX = (SC_W - 300) / 2, SC_GY = 11, SC_DX = 30, SC_DY = (SC_H - SC_GY - 1) / 8;   // rejilla de 10x8 cuadros
 static const uint16_t SC_GREEN = 0x3FE2, SC_GLOW = 0x1401, SC_DOT = 0x4208, SC_DOTC = 0x7BEF,
                       SC_EDGE = 0x52AA, SC_BAR = 0x1082, SC_TEXT = 0xCE79, SC_NEON = 0xB13F, SC_AMBER = 0xFD20;
 static int16_t scLo[SCOPE_MAXPINS][300], scHi[SCOPE_MAXPINS][300];
@@ -3047,9 +3273,111 @@ static void lcdDrawScope() {
   }
 }
 
+#if XRT_MASTER
+// ---- interfaz del maestro: la arma xrtbox_maestro.h; aqui solo se dibuja ----
+static const int UI_MAX = 80;
+static UiEl uiEls[UI_MAX];
+static int uiN = 0;
+static SemaphoreHandle_t uiMtx = nullptr;
+static std::atomic<bool> uiDirty(true);
+static std::atomic<bool> lcdShowMedia(false);   // foto en vez de la interfaz (el video va con lcdWantVideo)
+enum { UI_FILL = 0, UI_BOX, UI_TEXT, UI_BUTTON, UI_CROSS, UI_HIT };   // UI_HIT: zona de toque invisible
+// iconos 1..4: subir, bajar, ejecutar, parar (5x7, columnas, bit 0 arriba)
+static const uint8_t kIcons5x7[4 * 5] = {0x10, 0x18, 0x1C, 0x18, 0x10, 0x04, 0x0C, 0x1C, 0x0C, 0x04, 0x7F, 0x3E, 0x1C, 0x08, 0x00, 0x3E, 0x3E, 0x3E, 0x3E, 0x3E};
+
+static inline void uiFillClip(uint16_t* buf, int s0, int rows, int x, int y, int w, int h, uint16_t sw) {
+  int x0 = x < 0 ? 0 : x, x1 = x + w > LCD_W ? LCD_W : x + w;
+  int y0 = y < s0 ? s0 : y, y1 = y + h > s0 + rows ? s0 + rows : y + h;
+  for (int yy = y0; yy < y1; yy++) {
+    uint16_t* r = buf + (yy - s0) * LCD_W;
+    for (int xx = x0; xx < x1; xx++) r[xx] = sw;
+  }
+}
+
+static void uiText(uint16_t* buf, int s0, int rows, int x, int y, const char* t, int sc, uint16_t col) {
+  uint16_t c = scSw(col);
+  if (sc < 1) sc = 1;
+  if (y + 7 * sc <= s0 || y >= s0 + rows) return;
+  for (const char* p = t; *p && x < LCD_W; p++, x += 6 * sc) {
+    int ch = (unsigned char)*p;
+    const uint8_t* g;
+    if (ch >= 1 && ch <= 4) g = kIcons5x7 + (ch - 1) * 5;
+    else g = kFont5x7 + ((ch < 32 || ch > 126 ? '?' : ch) - 32) * 5;
+    for (int col = 0; col < 5; col++)
+      for (int r = 0; r < 7; r++)
+        if (g[col] & (1 << r)) uiFillClip(buf, s0, rows, x + col * sc, y + r * sc, sc, sc, c);
+  }
+}
+
+static int uiTextW(const char* t, int sc) {
+  int n = (int)strlen(t);
+  return n ? n * 6 * sc - sc : 0;
+}
+
+static void lcdDrawUi() {
+  static UiEl els[UI_MAX];
+  int n;
+  xSemaphoreTake(uiMtx, portMAX_DELAY);
+  n = uiN;
+  memcpy(els, uiEls, sizeof(UiEl) * n);
+  uiDirty.store(false);
+  xSemaphoreGive(uiMtx);
+  lcdOrient(0);
+  lcdWindow(0, 0, LCD_W - 1, LCD_H - 1);
+  const int band = (int)(LCD_BUFSZ / (LCD_W * 2));
+  for (int s0 = 0; s0 < LCD_H; s0 += band) {
+    int rows = LCD_H - s0 < band ? LCD_H - s0 : band;
+    uint16_t* buf = (uint16_t*)lcdNextBuf();
+    memset(buf, 0, (size_t)rows * LCD_W * 2);
+    for (int i = 0; i < n; i++) {
+      const UiEl& e = els[i];
+      if (e.kind != UI_CROSS && (e.y >= s0 + rows || e.y + e.h <= s0) && e.kind != UI_TEXT) continue;
+      switch (e.kind) {
+        case UI_FILL:
+          uiFillClip(buf, s0, rows, e.x, e.y, e.w, e.h, scSw(e.c));
+          break;
+        case UI_BOX: {
+          uint16_t c = scSw(e.c);
+          uiFillClip(buf, s0, rows, e.x, e.y, e.w, 2, c);
+          uiFillClip(buf, s0, rows, e.x, e.y + e.h - 2, e.w, 2, c);
+          uiFillClip(buf, s0, rows, e.x, e.y, 2, e.h, c);
+          uiFillClip(buf, s0, rows, e.x + e.w - 2, e.y, 2, e.h, c);
+          break;
+        }
+        case UI_TEXT:
+          uiText(buf, s0, rows, e.x, e.y, e.t, e.scale, e.c);
+          break;
+        case UI_BUTTON: {
+          uiFillClip(buf, s0, rows, e.x, e.y, e.w, e.h, scSw(e.c2));
+          uint16_t c = scSw(e.c);
+          uiFillClip(buf, s0, rows, e.x, e.y, e.w, 2, c);
+          uiFillClip(buf, s0, rows, e.x, e.y + e.h - 2, e.w, 2, c);
+          uiFillClip(buf, s0, rows, e.x, e.y, 2, e.h, c);
+          uiFillClip(buf, s0, rows, e.x + e.w - 2, e.y, 2, e.h, c);
+          int sc = e.scale ? e.scale : 2;
+          uiText(buf, s0, rows, e.x + (e.w - uiTextW(e.t, sc)) / 2, e.y + (e.h - 7 * sc) / 2, e.t, sc, e.c);
+          break;
+        }
+        case UI_CROSS: {
+          uint16_t c = scSw(e.c);
+          uiFillClip(buf, s0, rows, e.x - e.w / 2, e.y - 1, e.w, 3, c);
+          uiFillClip(buf, s0, rows, e.x - 1, e.y - e.w / 2, 3, e.w, c);
+          break;
+        }
+      }
+    }
+    lcdQueue((uint8_t*)buf, (size_t)rows * LCD_W * 2);
+  }
+  lcdFlush();
+}
+#endif
+
+
 // ---- la tarea de la pantalla ----
 static void lcdTask(void*) {
-  lcdLoadMode();
+#if !XRT_MASTER
+  lcdLoadMode();   // el maestro arranca siempre en su interfaz
+#endif
   lcdRedraw.store(true);
   uint32_t scFrames = 0, scT0 = millis(), stT = millis();
   for (;;) {
@@ -3146,6 +3474,30 @@ static void lcdTask(void*) {
       lcdRedraw.store(true);
     }
     lcdFps10.store(0);
+#if XRT_MASTER
+    // 4) en el maestro: su interfaz (la foto solo si se pide)
+    if (!lcdShowMedia.load()) {
+      bool rd = lcdRedraw.exchange(false);
+      if (rd || uiDirty.load()) {
+        if (lcdStart()) {
+          lcdDrawUi();
+          lcdLight();
+          lcdSetShowing(5);
+          lcdIdleSince = millis();
+        } else {
+          lcdRedraw.store(true);
+          ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
+          continue;
+        }
+      }
+      if ((lcdBusUp.load() || lcdBuf[0]) && millis() - lcdIdleSince > 3000) {
+        lcdBusFree();
+        lcdBufsFree();
+      }
+      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500));
+      continue;
+    }
+#endif
     // 4) imagen o logo
     if (lcdRedraw.exchange(false)) {
       if (lcdStart()) {
@@ -3202,7 +3554,7 @@ static void lcdControl(const char* p, size_t len, int dest) {
       lcdStatusReq.store(true);
     }
   } else if (s == "v1") {
-    if (!LittleFS.exists(VID_PATH)) {
+    if (!MFS.exists(VID_PATH)) {
       sendCtl('Z', "0|No hay ningun video en la placa");
       return;
     }
@@ -3210,19 +3562,22 @@ static void lcdControl(const char* p, size_t len, int dest) {
     lcdSaveMode(true);
     sendCtl('K', "Reproduciendo el video en la pantalla de la placa");
   } else if (s == "v0") {
+#if XRT_MASTER
+    lcdShowMedia.store(false);   // vuelve la interfaz del maestro
+#endif
     lcdWantVideo.store(false);
     lcdSaveMode(false);
     lcdRedraw.store(true);
     sendCtl('K', "Video parado");
   } else if (s == "vd") {
     lcdStopVideoSync();
-    LittleFS.remove(VID_PATH);
+    MFS.remove(VID_PATH);
     lcdSaveMode(false);
     lcdRedraw.store(true);
     lcdStatusReq.store(true);
     sendCtl('K', "Video borrado de la placa");
   } else if (s == "id") {
-    LittleFS.remove(IMG_PATH);
+    MFS.remove(IMG_PATH);
     lcdRedraw.store(true);
     lcdStatusReq.store(true);
     sendCtl('K', "Imagen borrada de la placa");
@@ -3241,7 +3596,7 @@ static uint32_t imgCrc = 0, imgCrcWant = 0;
 static void imgFail(const char* why) {
   if (imgFile) imgFile.close();
   imgActive = false;
-  LittleFS.remove(IMG_TMP);
+  MFS.remove(IMG_TMP);
   sendCtl('Y', "0|%s", why);
 }
 
@@ -3258,7 +3613,7 @@ static void imgBegin(const char* p, size_t len) {
     imgFail(m);
     return;
   }
-  imgFile = LittleFS.open(IMG_TMP, "w");
+  imgFile = MFS.open(IMG_TMP, "w");
   if (!imgFile) { imgFail("no se pudo guardar la imagen en la memoria"); return; }
   imgExpected = bytes;
   imgGot = 0;
@@ -3281,9 +3636,12 @@ static void imgEnd() {
   imgActive = false;
   if (imgGot != imgExpected) { imgFail("la imagen llego incompleta"); return; }
   if (~imgCrc != imgCrcWant) { imgFail("la imagen llego danada (CRC)"); return; }
-  LittleFS.remove(IMG_PATH);
-  if (!LittleFS.rename(IMG_TMP, IMG_PATH)) { imgFail("no se pudo guardar la imagen"); return; }
+  MFS.remove(IMG_PATH);
+  if (!MFS.rename(IMG_TMP, IMG_PATH)) { imgFail("no se pudo guardar la imagen"); return; }
   lcdWantVideo.store(false);   // se ve la foto nueva
+#if XRT_MASTER
+  lcdShowMedia.store(true);   // hasta que se toque la pantalla
+#endif
   lcdSaveMode(false);
   lcdRedraw.store(true);
   lcdWake();
@@ -3299,7 +3657,7 @@ static uint32_t vupCrc = 0, vupCrcWant = 0;
 static void vupFail(const char* why) {
   if (vupFile) vupFile.close();
   vupActive = false;
-  LittleFS.remove(VID_TMP);
+  MFS.remove(VID_TMP);
   sendCtl('Z', "0|%s", why);
 }
 
@@ -3310,16 +3668,16 @@ static void vupBegin(const char* p, size_t len) {
   vupActive = false;
   if (sscanf(h.c_str(), "%lu|%lx", &bytes, &crc) != 2) { vupFail("cabecera de video no valida"); return; }
   lcdStopVideoSync();   // libera el fichero del video anterior
-  LittleFS.remove(VID_TMP);
-  LittleFS.remove(VID_PATH);
-  long avail = (long)LittleFS.totalBytes() - (long)LittleFS.usedBytes() - 32L * 1024;
+  MFS.remove(VID_TMP);
+  MFS.remove(VID_PATH);
+  long avail = (long)(long)mediaTotal() - (long)(long)mediaUsed() - 32L * 1024;
   if (bytes < XRV_HDR + 20 || (long)bytes > avail) {
     char m[96];
     snprintf(m, sizeof m, "el video no cabe: %lu KB y hay %ld KB libres", bytes / 1024, avail > 0 ? avail / 1024 : 0L);
     vupFail(m);
     return;
   }
-  vupFile = LittleFS.open(VID_TMP, "w");
+  vupFile = MFS.open(VID_TMP, "w");
   if (!vupFile) { vupFail("no se pudo guardar el video en la memoria"); return; }
   vupExpected = bytes;
   vupGot = 0;
@@ -3342,13 +3700,13 @@ static void vupEnd() {
   vupActive = false;
   if (vupGot != vupExpected) { vupFail("el video llego incompleto"); return; }
   if (~vupCrc != vupCrcWant) { vupFail("el video llego danado (CRC)"); return; }
-  File f = LittleFS.open(VID_TMP, "r");
+  File f = MFS.open(VID_TMP, "r");
   int w = 0, h = 0, sc = 0, fps = 0, fr = 0;
   uint32_t mx = 0;
   bool ok = f && xrvCheck(f, w, h, sc, fps, fr, mx, true);
   if (f) f.close();
   if (!ok) { vupFail("el fichero de video no es valido"); return; }
-  if (!LittleFS.rename(VID_TMP, VID_PATH)) { vupFail("no se pudo guardar el video"); return; }
+  if (!MFS.rename(VID_TMP, VID_PATH)) { vupFail("no se pudo guardar el video"); return; }
   lcdSaveMode(true);
   lcdWantVideo.store(true);
   lcdWake();
@@ -3357,14 +3715,41 @@ static void vupEnd() {
 #endif
 
 // ---------------------------------------------------------------------
-//  Protocolo (igual por Bluetooth y por USB)
+//  Protocolo (igual por Bluetooth, USB y el cable del maestro)
 // ---------------------------------------------------------------------
+// Programa nuevo para el interprete (de la app, del maestro o de la SD del propio maestro)
+static bool submitProgram(const std::string& name, std::string& code) {
+  bool idle = false;
+  if (!pendingClaim.compare_exchange_strong(idle, true)) {
+    sendCtl('!', "Ocupado cargando otro programa");
+    return false;
+  }
+  pendingCode.swap(code);
+  pendingName = name;
+  pendingReady.store(true);
+  interp.requestStop();
+  sendCtl('K', "Recibido '%s' (%u bytes)", pendingName.c_str(), (unsigned)pendingCode.size());
+  return true;
+}
+
+static void linkCommand(const char* p, size_t len);
+#if XRT_MASTER
+static void mLibSave(const std::string& name, const std::string& code);
+static void mLibList();
+static void mLibDelete(const std::string& name);
+#endif
+
 static void handleIncoming(const uint8_t* d, size_t n, RxState& rx) {
   if (n == 0) return;
   char op = (char)d[0];
   const char* p = (const char*)d + 1;
   size_t len = n - 1;
   switch (op) {
+    case 'L':    // L<longitud>|<crc hex>|<nombre>: programa para la SD del maestro (no se ejecuta)
+#if !XRT_MASTER
+      sendCtl('!', "Esta placa no guarda programas en SD: eso lo hace el maestro (ESP32-32E con tarjeta)");
+      return;
+#endif
     case 'B': {  // B<longitud>|<crc hex>|<nombre>
       std::string hdr(p, len);
       size_t a = hdr.find('|');
@@ -3382,6 +3767,7 @@ static void handleIncoming(const uint8_t* d, size_t n, RxState& rx) {
       rx.buf.clear();
       rx.buf.reserve(rx.expected);
       rx.active = true;
+      rx.toLib = op == 'L';
       return;
     }
     case 'D':
@@ -3407,25 +3793,24 @@ static void handleIncoming(const uint8_t* d, size_t n, RxState& rx) {
         rx.buf.clear();
         return;
       }
-      bool idle = false;
-      if (!pendingClaim.compare_exchange_strong(idle, true)) {
-        sendCtl('!', "Ocupado cargando otro programa");
+      if (rx.toLib) {
+#if XRT_MASTER
+        mLibSave(rx.name, rx.buf);
+#endif
         rx.buf.clear();
+        rx.buf.shrink_to_fit();
         return;
       }
-      pendingCode.swap(rx.buf);
-      pendingName = rx.name;
+      submitProgram(rx.name, rx.buf);
       rx.buf.clear();
       rx.buf.shrink_to_fit();
-      pendingReady.store(true);
-      interp.requestStop();
-      sendCtl('K', "Recibido '%s' (%u bytes)", pendingName.c_str(), (unsigned)pendingCode.size());
       return;
     }
     case 'R': cmdRun.store(true); interp.requestStop(); return;
     case 'S': cmdStop.store(true); interp.requestStop(); return;
     case 'I': cmdInfo.store(true); return;
     case 'P': return;  // ping (mantiene viva la conexion USB)
+    case 'X': linkCommand(p, len); return;   // cable maestro-esclavo y biblioteca de la SD
     case 'M': {
       int m = atoi(std::string(p, len).c_str());
       if (m >= 23 && m <= 517) bleMtu.store(m);
@@ -3541,6 +3926,142 @@ static void pollUsb() {
 }
 
 // ---------------------------------------------------------------------
+//  Cable maestro-esclavo, lado del ESCLAVO: UART con las mismas tramas que el USB.
+//  Lo activa la app (MAESTRO / ESCLAVO) con X c<rx>|<tx>; los pines se guardan en la memoria.
+// ---------------------------------------------------------------------
+#if !XRT_MASTER
+static portMUX_TYPE linkTxMux = portMUX_INITIALIZER_UNLOCKED;
+static bool linkUp = false;
+
+static void linkSendFrame(const char* text, size_t n) {
+  if (!linkUp) return;
+  static char buf[212];
+  if (n > sizeof(buf) - 2) n = sizeof(buf) - 2;
+  buf[0] = 0x1E;
+  for (size_t i = 0; i < n; i++) {
+    char ch = text[i];
+    buf[i + 1] = (ch == '\n' || ch == '\r' || ch == 0x1E) ? ' ' : ch;
+  }
+  buf[n + 1] = '\n';
+  Serial1.write((const uint8_t*)buf, n + 2);
+}
+
+static void linkWrite(const char* s, size_t n) {   // salida del programa: al maestro tal cual (como por USB)
+  if (linkUp && linkActive()) Serial1.write((const uint8_t*)s, n);
+}
+
+static void handleLinkFrame(const char* f, size_t n) {
+  static uint8_t dec[840];
+  if (n == 0) return;
+  lastLinkFrame.store(millis());
+  linkSeen.store(true);
+  dec[0] = (uint8_t)f[0];
+  int m = b64decode(f + 1, n - 1, dec + 1, sizeof(dec) - 1);
+  if (m >= 0) handleIncoming(dec, (size_t)m + 1, linkRx);
+  char ack[2] = {'A', f[0]};
+  linkSendFrame(ack, 2);
+}
+
+static void pollLink() {
+  if (!linkUp) return;
+  static char line[1124];
+  static size_t lineLen = 0;
+  static bool inFrame = false;
+  int budget = 4096;
+  while (budget-- > 0 && Serial1.available() > 0) {
+    int c = Serial1.read();
+    if (c < 0) break;
+    if (inFrame) {
+      if (c == '\n') {
+        inFrame = false;
+        handleLinkFrame(line, lineLen);
+        lineLen = 0;
+      } else if (c == 0x1E) {
+        lineLen = 0;
+      } else if (c != '\r') {
+        if (lineLen < sizeof(line)) line[lineLen++] = (char)c;
+        else inFrame = false;
+      }
+    } else if (c == 0x1E) {
+      inFrame = true;
+      lineLen = 0;
+    } else {
+      char ch = (char)c;
+      progInput.write(&ch, 1);   // lo que teclee el maestro, al Serial del programa
+    }
+  }
+}
+
+static void linkStop() {
+  if (linkUp) Serial1.end();
+  linkUp = false;
+  linkRxPin.store(-1);
+  linkTxPin.store(-1);
+}
+
+static bool linkStart(int rx, int tx) {
+  linkStop();
+  if (rx < 0 || tx < 0) return false;
+  Serial1.setRxBufferSize(2048);
+  Serial1.setTxBufferSize(1024);
+  Serial1.begin(linkBaud, SERIAL_8N1, rx, tx);
+  linkRxPin.store(rx);
+  linkTxPin.store(tx);
+  linkUp = true;
+  return true;
+}
+#else
+static void linkWrite(const char* s, size_t n);   // en el maestro: consola del propio maestro (xrtbox_maestro.h)
+#endif
+
+// X c<rx>|<tx> esclavo por cable (c-1 lo quita) · X l lista de la SD (maestro) · X d<nombre> borrar de la SD
+static void linkCommand(const char* p, size_t len) {
+  std::string s(p, len);
+  if (s.empty()) return;
+  if (s[0] == 'c') {
+#if XRT_MASTER
+    sendCtl('!', "La ESP32-32E es el maestro: el cable del maestro va en IO27 (TX) e IO35 (RX)");
+#else
+    int rx = -1, tx = -1;
+    sscanf(s.c_str() + 1, "%d|%d", &rx, &tx);
+    Preferences pr;
+    if (rx < 0 || tx < 0) {
+      linkStop();
+      if (pr.begin("xrtbox", false)) {
+        pr.putInt("lrx", -1);
+        pr.putInt("ltx", -1);
+        pr.end();
+      }
+      sendCtl('K', "Esclavo: cable desactivado (sigue por Bluetooth y USB)");
+      cmdInfo.store(true);
+      return;
+    }
+    linkStop();   // para que sus propios pines no cuenten como ocupados
+    const char* e1 = hal.pinError(rx, false);
+    if (e1) { sendCtl('!', "RX del cable: %s", e1); return; }
+    const char* e2 = hal.pinError(tx, true);
+    if (e2) { sendCtl('!', "TX del cable: %s", e2); return; }
+    if (rx == tx) { sendCtl('!', "RX y TX del cable tienen que ser pines distintos"); return; }
+    linkStart(rx, tx);
+    if (pr.begin("xrtbox", false)) {
+      pr.putInt("lrx", rx);
+      pr.putInt("ltx", tx);
+      pr.end();
+    }
+    sendCtl('K', "Esclavo listo: cable en RX %d y TX %d (y Bluetooth)", rx, tx);
+    cmdInfo.store(true);
+#endif
+    return;
+  }
+#if XRT_MASTER
+  if (s[0] == 'l') { mLibList(); return; }
+  if (s[0] == 'd') { mLibDelete(s.substr(1)); return; }
+#else
+  if (s[0] == 'l' || s[0] == 'd') { sendCtl('!', "Esta placa no tiene biblioteca en SD (es la del maestro ESP32-32E)"); return; }
+#endif
+}
+
+// ---------------------------------------------------------------------
 //  Bluetooth
 // ---------------------------------------------------------------------
 class ServerCB : public BLEServerCallbacks {
@@ -3631,12 +4152,20 @@ static void scopeSend() {
 
 // Tarea de comunicacion: lee el USB y envia al movil (Bluetooth y/o USB)
 // los mensajes y la salida del programa
+#if XRT_MASTER
+#include "xrtbox_maestro.h"   // interfaz tactil, biblioteca de la SD y control del esclavo
+#endif
+
 static void commTask(void*) {
   static uint8_t frame[520];
   bool wasConnected = false;
   uint32_t tick = 0;
   for (;;) {
     pollUsb();
+#if !XRT_MASTER
+    pollLink();
+    bool lnk = linkActive();
+#endif
     bool conn = bleConnected.load();
     bool usb = usbAppActive();
     if (cmdInfo.exchange(false)) sendState();
@@ -3648,6 +4177,9 @@ static void commTask(void*) {
     while (xQueueReceive(ctlQueue, &m, 0) == pdTRUE) {
       size_t n = strlen(m.text);
       if (usb) usbSendFrame(m.text, n);
+#if !XRT_MASTER
+      if (lnk) linkSendFrame(m.text, n);
+#endif
       if (conn) {
         size_t maxp = (size_t)bleMtu.load() - 3;
         pTx->setValue((uint8_t*)m.text, n > maxp ? maxp : n);
@@ -3864,6 +4396,18 @@ void setup() {
   Serial.println("[X-RTbox] ==== X-RTbox ESP32 ====");
   Serial.printf("[X-RTbox] Firmware %s (%s)\n", XRTBOX_FW_VERSION, XRTBOX_BOARD);
   if (!LittleFS.begin(true)) Serial.println("[X-RTbox] Aviso: no se pudo montar LittleFS (no se guardaran programas)");
+#if XRT_MASTER
+  masterSetup();   // tarjeta SD, ajustes de la pantalla y calibracion del tactil
+#else
+  {   // esclavo por cable (si se activo desde la app)
+    Preferences pr;
+    if (pr.begin("xrtbox", true)) {
+      int rx = pr.getInt("lrx", -1), tx = pr.getInt("ltx", -1);
+      pr.end();
+      if (rx >= 0 && tx >= 0 && linkStart(rx, tx)) Serial.printf("[X-RTbox] Esclavo: cable al maestro en RX %d y TX %d\n", rx, tx);
+    }
+  }
+#endif
 
   ctlQueue = xQueueCreate(12, sizeof(CtlMsg));
   setupBle();
@@ -3874,6 +4418,9 @@ void setup() {
   lcdBusSem = xSemaphoreCreateBinary();
   xSemaphoreGive(lcdBusSem);
   xTaskCreatePinnedToCore(lcdTask, "xrtbox_lcd", 8192, nullptr, 1, &lcdTaskH, 0);
+#endif
+#if XRT_MASTER
+  xTaskCreatePinnedToCore(masterTask, "xrtbox_master", 8192, nullptr, 1, nullptr, 0);
 #endif
   Serial.printf("[X-RTbox] Memoria libre: %u bytes\n", (unsigned)ESP.getFreeHeap());
   if (xTaskCreatePinnedToCore(vmTask, "xrtbox_vm", VM_STACK, safeBoot ? (void*)1 : nullptr, 1, nullptr,

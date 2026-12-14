@@ -71,6 +71,8 @@ build esp32c6 "esp32:esp32:esp32c6:PartitionScheme=huge_app,CDCOnBoot=cdc" 0x0
 # placas con firmware propio
 build esp32c6-ws147   "esp32:esp32:esp32c6:PartitionScheme=no_ota,CDCOnBoot=cdc" 0x0 esp32c6 "-DXRTBOX_WS_C6_LCD147=1"
 build esp32c6-feather "esp32:esp32:adafruit_feather_esp32c6:PartitionScheme=huge_app,CDCOnBoot=cdc" 0x0 esp32c6
+# ELEGOO / LCDWIKI ESP32-32E de 2,8" (ILI9341, tactil y microSD): el MAESTRO
+build esp32-32e       "esp32:esp32:esp32:PartitionScheme=huge_app" 0x1000 esp32 "-DXRTBOX_E32R28T=1"
 
 ls -la "$ASSETS"
 if [ ! -f "$ASSETS/esp32.bin" ]; then

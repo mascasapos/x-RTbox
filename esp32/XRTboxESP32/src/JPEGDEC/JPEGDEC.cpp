@@ -1,6 +1,6 @@
 // X-RTbox: JPEGDEC 1.8.5 de Larry Bank (https://github.com/bitbank2/JPEGDEC), licencia Apache 2.0 (ver LICENSE).
-// Unico cambio: solo se compila en el firmware de la placa con pantalla (Waveshare ESP32-C6-LCD-1.47).
-#if defined(XRTBOX_WS_C6_LCD147)
+// Unico cambio: solo se compila en el firmware de las placas con pantalla (Waveshare ESP32-C6-LCD-1.47 y ESP32-32E).
+#if defined(XRTBOX_WS_C6_LCD147) || defined(XRTBOX_E32R28T)
 //
 // JPEG Decoder
 //
@@ -275,4 +275,4 @@ int JPEGDEC::decodeDither(uint8_t *pDither, int iOptions)
     return DecodeJPEG(&_jpeg);
 }
 
-#endif // XRTBOX_WS_C6_LCD147
+#endif // placas con pantalla

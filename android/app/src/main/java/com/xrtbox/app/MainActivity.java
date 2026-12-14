@@ -71,6 +71,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
     private static final int SCREEN_LINK = 3;
     private static final int SCREEN_SCOPE = 4;
     private static final int SCREEN_SCOPE_LCD = 5;   // osciloscopio dibujado en la pantalla de la placa
+    private static final int SCREEN_MASTER = 6;      // maestro (ESP32-32E) y esclavos
 
     // osciloscopio: escalas (1-2-5)
     private static final int[] TIME_DIVS_US = {20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000,
@@ -327,6 +328,10 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 inf.inflate(R.layout.screen_scope_lcd, content, true);
                 setupScopeLcd();
                 break;
+            case SCREEN_MASTER:
+                inf.inflate(R.layout.screen_master, content, true);
+                setupMaster();
+                break;
             default:
                 inf.inflate(R.layout.screen_home, content, true);
                 setupHome();
@@ -361,6 +366,12 @@ public class MainActivity extends Activity implements EspLink.Listener {
             @Override
             public void onClick(View v) {
                 showScreen(SCREEN_LINK);
+            }
+        });
+        content.findViewById(R.id.btnMaster).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showScreen(SCREEN_MASTER);
             }
         });
     }
@@ -633,6 +644,9 @@ public class MainActivity extends Activity implements EspLink.Listener {
                     break;
                 case "osciloscopio":
                     t = "En la placa: el osciloscopio";
+                    break;
+                case "maestro":
+                    t = "En la placa: su menú de maestro" + (st.hasImage || st.videoFrames > 0 ? " (la foto y el vídeo se ven desde su MENU)" : "");
                     break;
                 case "ocupada":
                     t = "Tu programa está usando el SPI: la pantalla se queda como está hasta que lo pares";
@@ -931,7 +945,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
                         : "\nFirmware del ESP32 al día (" + ble.getRemoteFirmwareVersion() + ")";
             }
             String board = EspLink.boardName(ble.getRemoteBoard());
-            String boardLine = board.isEmpty() ? "" : "\nPlaca: " + board + (ble.hasScreen() ? " (pantalla " + EspLink.SCREEN_W + "×" + EspLink.SCREEN_H + ": foto, vídeo y osciloscopio en ALMACÉN)" : "");
+            String boardLine = board.isEmpty() ? "" : "\nPlaca: " + board + (ble.hasScreen() ? " (pantalla " + ble.screenW() + "×" + ble.screenH() + ": foto, vídeo y osciloscopio en ALMACÉN)" : "");
             if ("esp32c6".equals(ble.getRemoteBoard())) boardLine += "\n¿Es una Waveshare ESP32-C6-LCD-1.47 o una Adafruit Feather ESP32-C6? Instala su firmware con ⚡ y elige la placa.";
             linkDetail.setText(remoteSummary() + (ble.getRemoteHeap() > 0 ? "  ·  " + (ble.getRemoteHeap() / 1024) + " KB libres" : "") + boardLine + fwLine);
         } else if (st == EspLink.LINK_CONNECTING) {
@@ -1310,6 +1324,10 @@ public class MainActivity extends Activity implements EspLink.Listener {
             boards.add(EspLink.BOARD_FEATHER_C6);
             labels.add("Adafruit Feather ESP32-C6");
         }
+        if (fw.contains("esp32-32e")) {
+            boards.add(EspLink.BOARD_E32);
+            labels.add("ESP32-32E 2,8\" con pantalla y SD (maestro)");
+        }
         String current = ble.getRemoteBoard();
         String saved = getPreferences(MODE_PRIVATE).getString(PREF_BOARD, "");
         int sel = boards.indexOf(boards.contains(current) ? current : saved);
@@ -1397,6 +1415,8 @@ public class MainActivity extends Activity implements EspLink.Listener {
         refreshLink();
         refreshScopeButtons();
         refreshScreenRow();
+        applyPendingSlave();
+        refreshMaster();
         if (screen == SCREEN_SCOPE && ble.getLinkState() != EspLink.LINK_READY) updateScopeStatus(null);
         if (screen == SCREEN_SCOPE_LCD) updateLcdStatus();
         if (screen == SCREEN_STORE && programAdapter != null) programAdapter.notifyDataSetChanged();
@@ -1500,6 +1520,29 @@ public class MainActivity extends Activity implements EspLink.Listener {
     @Override
     public void onFlashFinished(boolean ok, String message) {
         if (isFinishing() || isDestroyed()) return;
+        if (pendingSlave != null || pendingMasterLink) {
+            if (!ok) {
+                pendingSlave = null;
+                pendingMasterLink = false;
+            } else {   // se enlaza solo por USB y, si es un esclavo, se le activa el cable
+                toast(pendingSlave != null ? "Firmware instalado: enlazando para configurar el esclavo..." : "Maestro instalado: enlazando...");
+                content.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        List<UsbDevice> l = ble.getUsbDevices();
+                        if (l.size() == 1) askUsb(l.get(0), new UsbAction() {
+                            @Override
+                            public void run(UsbDevice dev) {
+                                ble.connectUsb(dev);
+                            }
+                        });
+                        pendingMasterLink = false;
+                    }
+                }, 2500);
+                refreshMaster();
+                return;
+            }
+        }
         AlertDialog.Builder b = dialog()
                 .setTitle(ok ? "Firmware instalado" : "No se pudo instalar")
                 .setMessage(message);
@@ -1655,7 +1698,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 BitmapFactory.decodeStream(in, null, o);
             }
             int sample = 1;
-            while (o.outWidth / (sample * 2) >= EspLink.SCREEN_W * 2 && o.outHeight / (sample * 2) >= EspLink.SCREEN_H * 2) sample *= 2;
+            while (o.outWidth / (sample * 2) >= ble.screenW() * 2 && o.outHeight / (sample * 2) >= ble.screenH() * 2) sample *= 2;
             BitmapFactory.Options o2 = new BitmapFactory.Options();
             o2.inSampleSize = sample;
             Bitmap b;
@@ -1691,7 +1734,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
 
     /** La foto ajustada a la pantalla (172x320), con el giro, el encuadre y los colores elegidos. */
     private Bitmap renderForScreen() {
-        return renderFrame(imageSource, imageRotation, imageFit, imageColors, EspLink.SCREEN_W, EspLink.SCREEN_H);
+        return renderFrame(imageSource, imageRotation, imageFit, imageColors, ble.screenW(), ble.screenH());
     }
 
     /**
@@ -1771,7 +1814,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
         }
         box.addView(row);
         TextView hint = new TextView(this);
-        hint.setText("Así se verá en la pantalla de " + EspLink.SCREEN_W + "×" + EspLink.SCREEN_H + ". Si en la placa salen los colores cambiados, prueba COLORES.");
+        hint.setText("Así se verá en la pantalla de " + ble.screenW() + "×" + ble.screenH() + ". Si en la placa salen los colores cambiados, prueba COLORES.");
         hint.setTextColor(0xB0FFFFFF);
         hint.setTextSize(11);
         hint.setPadding(0, dp(8), 0, 0);
@@ -1948,7 +1991,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
     }
 
     private void showVideoPreview() {
-        final int W = videoFluid ? 86 : EspLink.SCREEN_W, H = videoFluid ? 160 : EspLink.SCREEN_H;
+        final int W = videoFluid ? ble.screenW() / 2 : ble.screenW(), H = videoFluid ? ble.screenH() / 2 : ble.screenH();
         final int fps = videoFluid ? 30 : 15;
         long clip = Math.min(VIDEO_MAX_MS, videoDurMs - videoStartMs);
         int frames = (int) Math.max(1, Math.round(clip * fps / 1000.0));
@@ -2054,7 +2097,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
         TextView hint = new TextView(this);
         hint.setText(String.format(Locale.US, "%.1f s · %d fotogramas · %s.%s\nSe guarda en la placa y se repite en bucle. Por USB-C tarda unos segundos; por Bluetooth, uno o dos minutos.",
                 clip / 1000.0, frames,
-                videoFluid ? "Fluido: 86×160 ampliado al doble, a 30 fps" : "Nítido: 172×320, a 15 fps",
+                videoFluid ? "Fluido: " + W + "×" + H + " ampliado al doble, a 30 fps" : "Nítido: " + W + "×" + H + ", a 15 fps",
                 videoDurMs > VIDEO_MAX_MS + 300 ? "\nCaben 10 s: elige el trozo con ◀ ▶." : ""));
         hint.setTextColor(0xB0FFFFFF);
         hint.setTextSize(11);
@@ -2167,13 +2210,13 @@ public class MainActivity extends Activity implements EspLink.Listener {
         final Uri uri = videoUri;
         final long start = videoStartMs, dur = videoDurMs;
         final boolean fluid = videoFluid;
-        final int W = fluid ? 86 : EspLink.SCREEN_W, H = fluid ? 160 : EspLink.SCREEN_H, fps = fluid ? 30 : 15, scale = fluid ? 2 : 1;
+        final int W = fluid ? ble.screenW() / 2 : ble.screenW(), H = fluid ? ble.screenH() / 2 : ble.screenH(), fps = fluid ? 30 : 15, scale = fluid ? 2 : 1;
         final int rot = videoRotation, colors = videoColors;
         final boolean fit = videoFit;
         final int n = (int) Math.max(1, Math.round(Math.min(VIDEO_MAX_MS, dur - start) * fps / 1000.0));
         EspLink.ScreenStatus st = ble.getScreenStatus();
         long free = st != null && st.freeForVideo > 0 ? st.freeForVideo : 1500000L;
-        final long budget = (long) (Math.min(free, 1800000L) * 0.95);
+        final long budget = (long) (Math.min(free, ble.isMaster() ? 12000000L : 1800000L) * 0.95);   // el maestro lo guarda en su SD
         final TextView msg = new TextView(this);
         msg.setTextColor(0xFFFFFFFF);
         msg.setTextSize(14);
@@ -2277,6 +2320,308 @@ public class MainActivity extends Activity implements EspLink.Listener {
         refreshScreenRow();
         if (ok) toast("✔ " + message + ": ya se ve en la placa");
         else if (!"Envío cancelado".equals(message)) dialog().setTitle("No se pudo enviar el vídeo").setMessage(message).setPositiveButton("OK", null).show();
+    }
+
+    // ---------------- Maestro / esclavo ----------------
+    private int[] pendingSlave = null;          // pines del cable que se activan al enlazar tras instalar
+    private boolean pendingMasterLink = false;
+    private EspLink.LibraryInfo masterLib = null;
+
+    private static final String WIRING = "MAESTRO (ESP32-32E)        ESCLAVO\n"
+            + "IO27  conector SPI   ───>  RX\n"
+            + "IO35  conector expan. <───  TX\n"
+            + "GND   conector expan. ────  GND\n\n"
+            + "230400 baudios. Los pines RX/TX del esclavo\n"
+            + "se eligen al instalarlo (propuestos: ESP32\n"
+            + "RX16 TX17 · S3 RX18 TX17 · C3 RX20 TX21 ·\n"
+            + "C6, Waveshare y Feather RX17 TX16).\n"
+            + "Por Bluetooth no hace falta cable: en el\n"
+            + "maestro, ESCLAVO > BUSCAR BT.";
+
+    private void setupMaster() {
+        ((TextView) content.findViewById(R.id.wiringText)).setText(WIRING);
+        content.findViewById(R.id.btnBack).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                onBackPressed();
+            }
+        });
+        content.findViewById(R.id.btnInstallMaster).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                installMaster();
+            }
+        });
+        content.findViewById(R.id.btnInstallSlave).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                installSlave();
+            }
+        });
+        content.findViewById(R.id.btnSlavePins).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                slavePinsDialog(ble.getRemoteBoard(), new SlavePins() {
+                    @Override
+                    public void chosen(int rx, int tx) {
+                        ble.configureSlave(rx, tx);
+                    }
+                });
+            }
+        });
+        content.findViewById(R.id.btnSyncSd).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                syncToMasterSd();
+            }
+        });
+        content.findViewById(R.id.btnListSd).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                masterLib = null;
+                ble.requestLibrary();
+                toast("Pidiendo la lista al maestro...");
+                showLibOnArrival = true;
+            }
+        });
+        masterLib = null;
+        if (ble.isMaster()) ble.requestLibrary();
+        refreshMaster();
+    }
+
+    private boolean showLibOnArrival = false;
+
+    private void refreshMaster() {
+        if (screen != SCREEN_MASTER) return;
+        TextView info = content.findViewById(R.id.masterBoard);
+        if (info == null) return;
+        String role = ble.getRemoteRole();
+        StringBuilder b = new StringBuilder();
+        if (ble.getLinkState() != EspLink.LINK_READY) {
+            b.append("Ninguna placa enlazada.\n\nPara instalar: conecta la placa al móvil por USB-C y pulsa INSTALAR MAESTRO (si es la ESP32-32E) o INSTALAR ESCLAVO (las demás).");
+        } else if (!ble.knowsRemote()) {
+            b.append("Enlazada, preguntando qué placa es...");
+        } else {
+            String board = EspLink.boardName(ble.getRemoteBoard());
+            b.append("Placa: ").append(board.isEmpty() ? "ESP32" : board);
+            if (ble.isFirmwareOutdated()) b.append("\n⚠ Firmware antiguo: vuelve a instalarlo para usar maestro/esclavo.");
+            b.append("\nPapel: ");
+            if (role.equals("M")) b.append("MAESTRO 👑 (programas en su SD, se maneja con su pantalla táctil)");
+            else if (role.startsWith("S")) {
+                String[] pr = role.substring(1).split(",");
+                b.append("ESCLAVO por cable (RX ").append(pr[0]).append(", TX ").append(pr.length > 1 ? pr[1] : "?").append(") y por Bluetooth");
+            } else if (ble.isFirmwareOutdated()) b.append("—");
+            else b.append("ESCLAVO solo por Bluetooth (sin cable). Pulsa CABLE DEL ESCLAVO para usar el cable.");
+        }
+        info.setText(b);
+        boolean master = ble.isMaster();
+        content.findViewById(R.id.btnSlavePins).setVisibility(ble.knowsRemote() && !master && !ble.isFirmwareOutdated() ? View.VISIBLE : View.GONE);
+        content.findViewById(R.id.sdPanel).setVisibility(master ? View.VISIBLE : View.GONE);
+        TextView sd = content.findViewById(R.id.sdInfo);
+        if (master) {
+            if (masterLib == null) sd.setText("Consultando la tarjeta SD...");
+            else if (!masterLib.sd) sd.setText("⚠ El maestro no tiene tarjeta microSD (o no la lee). Ponle una en FAT32 y en su pantalla pulsa MENU > RELEER LA SD.");
+            else sd.setText(String.format(Locale.US, "%d programas en la SD · %.1f GB libres", masterLib.count, masterLib.freeKb / 1048576.0));
+        }
+    }
+
+    @Override
+    public void onMasterLibrary(final EspLink.LibraryInfo info) {
+        masterLib = info;
+        refreshMaster();
+        if (!showLibOnArrival || screen != SCREEN_MASTER) return;
+        showLibOnArrival = false;
+        if (!info.sd) {
+            toast("El maestro no tiene tarjeta SD");
+            return;
+        }
+        if (info.names.isEmpty()) {
+            dialog().setTitle("SD del maestro").setMessage("No hay programas. Pulsa COPIAR MIS PROGRAMAS A LA SD.").setPositiveButton("OK", null).show();
+            return;
+        }
+        String[] items = new String[info.names.size()];
+        for (int i = 0; i < items.length; i++) items[i] = info.names.get(i) + "  (" + info.sizes.get(i) + " bytes)";
+        dialog().setTitle("Programas en la SD del maestro")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, final int which) {
+                        final String name = info.names.get(which);
+                        dialog().setTitle(name)
+                                .setMessage("¿Borrarlo de la tarjeta SD del maestro?")
+                                .setPositiveButton("BORRAR", new DialogInterface.OnClickListener() {
+                                    @Override
+                                    public void onClick(DialogInterface d2, int w) {
+                                        showLibOnArrival = true;
+                                        ble.deleteFromLibrary(name);
+                                    }
+                                })
+                                .setNegativeButton("CANCELAR", null)
+                                .show();
+                    }
+                })
+                .setPositiveButton("CERRAR", null)
+                .show();
+    }
+
+    private void syncToMasterSd() {
+        if (!ble.isMaster()) {
+            toast("Enlaza primero el maestro (ESP32-32E)");
+            return;
+        }
+        List<String> names = new ArrayList<>(), codes = new ArrayList<>();
+        for (ProgramStore.Program p : store.list()) {
+            try {
+                names.add(p.name);
+                codes.add(store.read(p.name));
+            } catch (IOException e) {
+                names.remove(names.size() - 1);
+            }
+        }
+        if (names.isEmpty()) {
+            toast("No tienes programas en el ALMACÉN");
+            return;
+        }
+        int n = ble.copyToMasterSd(names, codes);
+        if (n == 0) toast("Espera a que termine lo que está haciendo la placa");
+        else toast("Copiando " + n + " programas a la SD del maestro");
+    }
+
+    private void installMaster() {
+        withUsbDevice(new UsbAction() {
+            @Override
+            public void run(final UsbDevice dev) {
+                dialog().setTitle("Instalar el MAESTRO")
+                        .setMessage("Se grabará el firmware de MAESTRO en la ESP32-32E de 2,8\" conectada por USB-C (" + UsbSerial.describe(dev) + ").\n\n"
+                                + "Ponle una tarjeta microSD en FAT32: ahí guarda los programas (carpeta /xrtbox/programas). La primera vez te pedirá tocar tres cruces para calibrar la pantalla táctil.\n\n"
+                                + "Tarda uno o dos minutos: no desconectes el cable. Si no empieza, mantén pulsado BOOT al conectarla.")
+                        .setPositiveButton("INSTALAR", new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface d, int w) {
+                                pendingSlave = null;
+                                pendingMasterLink = true;
+                                ble.flashFirmware(dev, EspLink.BOARD_E32);
+                            }
+                        })
+                        .setNegativeButton("CANCELAR", null)
+                        .show();
+            }
+        });
+    }
+
+    private interface SlavePins {
+        void chosen(int rx, int tx);
+    }
+
+    /** Pines del cable del esclavo (o sin cable). */
+    private void slavePinsDialog(String boardOrChip, final SlavePins cb) {
+        int[] def = EspLink.defaultSlavePins(boardOrChip);
+        String role = ble.getRemoteRole();
+        if (role.startsWith("S")) {
+            try {
+                String[] pr = role.substring(1).split(",");
+                def = new int[]{Integer.parseInt(pr[0].trim()), Integer.parseInt(pr[1].trim())};
+            } catch (RuntimeException e) {
+                // se quedan los propuestos
+            }
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(8), dp(22), 0);
+        TextView t = new TextView(this);
+        t.setText("Pines del ESCLAVO para el cable con el maestro (comprueba que tu placa los tiene libres). El TX del maestro (IO27) va al RX del esclavo y el RX del maestro (IO35) al TX del esclavo, con GND unidos.");
+        t.setTextColor(0xFFFFFFFF);
+        t.setTextSize(13);
+        box.addView(t);
+        final EditText rx = new EditText(this), tx = new EditText(this);
+        rx.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        tx.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        rx.setText(String.valueOf(def[0]));
+        tx.setText(String.valueOf(def[1]));
+        rx.setHint("RX");
+        tx.setHint("TX");
+        rx.setTextColor(0xFFFFFFFF);
+        tx.setTextColor(0xFFFFFFFF);
+        TextView lr = new TextView(this), lt = new TextView(this);
+        lr.setText("RX del esclavo (recibe del maestro):");
+        lt.setText("TX del esclavo (envía al maestro):");
+        lr.setTextColor(0xB0FFFFFF);
+        lt.setTextColor(0xB0FFFFFF);
+        box.addView(lr);
+        box.addView(rx);
+        box.addView(lt);
+        box.addView(tx);
+        dialog().setTitle("Cable del esclavo")
+                .setView(box)
+                .setPositiveButton("USAR ESTOS PINES", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        try {
+                            cb.chosen(Integer.parseInt(rx.getText().toString().trim()), Integer.parseInt(tx.getText().toString().trim()));
+                        } catch (NumberFormatException e) {
+                            toast("Escribe los dos números de pin");
+                        }
+                    }
+                })
+                .setNeutralButton("SOLO BLUETOOTH", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        cb.chosen(-1, -1);
+                    }
+                })
+                .setNegativeButton("CANCELAR", null)
+                .show();
+    }
+
+    private void installSlave() {
+        withUsbDevice(new UsbAction() {
+            @Override
+            public void run(final UsbDevice dev) {
+                List<String> fw = ble.bundledFirmwares();
+                final List<String> boards = new ArrayList<>();
+                final List<String> labels = new ArrayList<>();
+                boards.add("");
+                labels.add("Según el chip (ESP32, S3, C3 o C6)");
+                if (fw.contains("esp32c6-ws147")) {
+                    boards.add(EspLink.BOARD_WS147);
+                    labels.add("Waveshare ESP32-C6-LCD-1.47");
+                }
+                if (fw.contains("esp32c6-feather")) {
+                    boards.add(EspLink.BOARD_FEATHER_C6);
+                    labels.add("Adafruit Feather ESP32-C6");
+                }
+                dialog().setTitle("¿Qué placa va a ser el ESCLAVO?")
+                        .setItems(labels.toArray(new CharSequence[0]), new DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(DialogInterface d, int which) {
+                                final String board = boards.get(which);
+                                slavePinsDialog(board.isEmpty() ? "esp32" : board, new SlavePins() {
+                                    @Override
+                                    public void chosen(int rx, int tx) {
+                                        pendingSlave = new int[]{rx, tx};
+                                        pendingMasterLink = false;
+                                        ble.flashFirmware(dev, board);
+                                    }
+                                });
+                            }
+                        })
+                        .setNegativeButton("CANCELAR", null)
+                        .show();
+            }
+        });
+    }
+
+    /** Tras instalar un esclavo y enlazarlo: se le activa (o quita) el cable. */
+    private void applyPendingSlave() {
+        if (pendingSlave == null || !ble.knowsRemote()) return;
+        if (ble.isMaster()) {
+            pendingSlave = null;
+            return;
+        }
+        if (ble.isFirmwareOutdated()) return;
+        int[] p = pendingSlave;
+        pendingSlave = null;
+        ble.configureSlave(p[0], p[1]);
+        toast(p[0] >= 0 ? "Esclavo listo: cable en RX " + p[0] + " y TX " + p[1] : "Esclavo listo (solo Bluetooth)");
     }
 
     private void autoReconnect() {
