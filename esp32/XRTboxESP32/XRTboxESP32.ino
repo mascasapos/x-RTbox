@@ -165,9 +165,11 @@
 
 // El interprete corre en su propia tarea con una pila grande (si no hay RAM, se prueba con 24 KB).
 #if defined(XRTBOX_E32R28T)
-static const uint32_t VM_STACK = 32 * 1024;   // el maestro tiene pantalla, SD y Bluetooth en un ESP32 clasico
+static const uint32_t VM_STACK = 24 * 1024;   // el maestro tiene pantalla, SD y Bluetooth en un ESP32 clasico
+static const uint32_t VM_STACK_MIN = 16 * 1024;
 #else
 static const uint32_t VM_STACK = 40 * 1024;
+static const uint32_t VM_STACK_MIN = 24 * 1024;
 #endif
 #ifndef ARDUINO_RUNNING_CORE
 #define ARDUINO_RUNNING_CORE 0
@@ -336,6 +338,18 @@ RTC_NOINIT_ATTR static uint32_t rtcBootStage;
 RTC_NOINIT_ATTR static uint32_t rtcBootFails;
 RTC_NOINIT_ATTR static uint32_t rtcLcdOp;     // 1 mientras la pantalla hace algo (si se cae ahi, es la pantalla)
 RTC_NOINIT_ATTR static uint32_t rtcSwCrash;   // el propio firmware reinicio la placa al ver algo bloqueado
+RTC_NOINIT_ATTR static char rtcWhy[32];       // que se quedo bloqueado
+RTC_NOINIT_ATTR static uint32_t rtcAllocFail; // bytes del ultimo malloc que fallo (0: ninguno)
+static char bootWhy[32] = "";                 // del arranque anterior
+static uint32_t bootAllocFail = 0;
+static std::atomic<uint32_t> allocFails(0);   // mallocs fallidos en este arranque
+
+static void allocFailed(size_t size, uint32_t caps, const char* fn) {   // ESP-IDF: un malloc sin memoria
+  (void)caps;
+  (void)fn;
+  rtcAllocFail = (uint32_t)size;
+  allocFails.fetch_add(1);
+}
 static const uint32_t BOOT_MAGIC = 0x58524233;
 static int bootCrashStage = 0;     // paso en el que se cayo el arranque anterior (0: no se cayo)
 static int bootReason = 0;         // esp_reset_reason() de este arranque
@@ -407,10 +421,17 @@ static void bootBegin() {
     rtcBootStage = BS_NONE;
     rtcLcdOp = 0;
     rtcSwCrash = 0;
+    rtcWhy[0] = 0;
+    rtcAllocFail = 0;
   }
   if (bootReason == ESP_RST_SW && rtcSwCrash == BOOT_MAGIC) bootReason = ESP_RST_TASK_WDT;   // bloqueo detectado por el firmware
   rtcSwCrash = 0;
   if (bootIsCrash(bootReason)) {
+    rtcWhy[sizeof rtcWhy - 1] = 0;
+    for (char* c = rtcWhy; *c; c++)
+      if (*c < 32 || *c > 126 || *c == ',' || *c == '|') *c = ' ';
+    snprintf(bootWhy, sizeof bootWhy, "%s", rtcWhy);
+    bootAllocFail = rtcAllocFail;
     bootCrashStage = rtcLcdOp == 1 ? BS_SCREEN : (int)rtcBootStage;
     if (bootCrashStage == BS_STABLE || bootCrashStage == BS_NONE) rtcBootFails = 0;   // ya iba bien: no es del arranque
     else rtcBootFails++;
@@ -420,10 +441,14 @@ static void bootBegin() {
   bootSafeLevel = rtcBootFails >= 3 ? 2 : (rtcBootFails >= 2 ? 1 : 0);
   rtcBootStage = BS_START;
   rtcLcdOp = 0;
+  rtcWhy[0] = 0;
+  rtcAllocFail = 0;
+  heap_caps_register_failed_alloc_callback(allocFailed);
 }
 
 // algo se quedo bloqueado (lo ve el propio firmware): reinicio que cuenta como fallo en ese paso
-static void bootFailRestart(int stage) {
+static void bootFailRestart(int stage, const char* why) {
+  snprintf(rtcWhy, sizeof rtcWhy, "%s", why ? why : "");
   rtcBootStage = (uint32_t)stage;
   rtcLcdOp = 0;
   rtcSwCrash = BOOT_MAGIC;
@@ -441,8 +466,8 @@ static void bootTick() {
 
 // la app lo recibe en la trama T: "S<nivel>,<paso>,<motivo>" (modo seguro), "C<paso>,<motivo>" (se cayo y ya va bien) o ""
 static void bootInfo(char* o, size_t n) {
-  if (bootSafeLevel > 0) snprintf(o, n, "S%d,%d,%d", bootSafeLevel, bootCrashStage, bootReason);
-  else if (bootCrashStage) snprintf(o, n, "C%d,%d", bootCrashStage, bootReason);
+  if (bootSafeLevel > 0) snprintf(o, n, "S%d,%d,%d,%s,%u", bootSafeLevel, bootCrashStage, bootReason, bootWhy, (unsigned)bootAllocFail);
+  else if (bootCrashStage) snprintf(o, n, "C%d,%d,%s,%u", bootCrashStage, bootReason, bootWhy, (unsigned)bootAllocFail);
   else o[0] = 0;
 }
 
@@ -523,7 +548,7 @@ static void sendState() {
   else if (slaveMode.load()) strcpy(role, "S");   // esclavo solo por Bluetooth
 #endif
   // y despues como fue el arranque (modo seguro o un fallo anterior), vacio si fue normal
-  char boot[24];
+  char boot[64];
   bootInfo(boot, sizeof boot);
   sendCtl('T', "%s|%s|%u|%s|%s|%u|%s|%s", names[st < 0 || st > 4 ? 0 : st], n, (unsigned)ESP.getFreeHeap(), XRTBOX_FW_VERSION, XRTBOX_BOARD,
           (unsigned)USB_RX_BUF, role, boot);
@@ -2705,7 +2730,11 @@ static uint8_t lcdMadH() {
 #endif
 }
 static const uint32_t LCD_SPI_HZ = 40000000;
+#if XRT_E32
+static const int LCD_NBUF = 2;   // 2 x 7,5 KB: el ESP32 clasico va justo de RAM
+#else
 static const int LCD_NBUF = 3;
+#endif
 #if XRT_E32
 // el ESP32 clasico va justo de RAM (con Bluetooth): 16 lineas en vertical, 12 en horizontal (3 x 7,5 KB)
 static const size_t LCD_BUFSZ = LCD_W * 16 * 2;
@@ -2717,7 +2746,7 @@ static const uint32_t XRV_MAXFRAME = 60000;
 
 static spi_device_handle_t lcdDev = nullptr;
 static spi_transaction_t lcdTr[LCD_NBUF];
-static uint8_t* lcdBuf[LCD_NBUF] = {nullptr, nullptr, nullptr};
+static uint8_t* lcdBuf[LCD_NBUF] = {};
 static int lcdBufIdx = 0, lcdTrIdx = 0, lcdInflight = 0;
 static int lcdOrientNow = -1;          // 0 vertical, 1 horizontal (osciloscopio)
 static bool lcdPanelReady = false;
@@ -3367,7 +3396,19 @@ static const uint16_t SC_GREEN = 0x3FE2, SC_GLOW = 0x0000, SC_DOT = 0x3FE2, SC_D
 static const uint16_t SC_GREEN = 0x3FE2, SC_GLOW = 0x1401, SC_DOT = 0x4208, SC_DOTC = 0x7BEF,
                       SC_EDGE = 0x52AA, SC_BAR = 0x1082, SC_TEXT = 0xCE79, SC_NEON = 0xB13F, SC_AMBER = 0xFD20;
 #endif
-static int16_t scLo[SCOPE_MAXPINS][300], scHi[SCOPE_MAXPINS][300];
+static int16_t (*scLo)[300] = nullptr;   // [SCOPE_MAXPINS][300]: solo mientras el osciloscopio esta en la pantalla
+static int16_t (*scHi)[300] = nullptr;
+static bool scBufs() {
+  if (!scLo) scLo = (int16_t(*)[300])malloc(sizeof(int16_t) * SCOPE_MAXPINS * 300);
+  if (!scHi) scHi = (int16_t(*)[300])malloc(sizeof(int16_t) * SCOPE_MAXPINS * 300);
+  return scLo && scHi;
+}
+static void scBufsFree() {
+  free(scLo);
+  free(scHi);
+  scLo = nullptr;
+  scHi = nullptr;
+}
 
 #include "xrtbox_font5x7.h"
 
@@ -3425,6 +3466,7 @@ static void scAdd(ScText* tx, int& nt, int x, int y, uint16_t col, const char* t
 
 static void lcdDrawScope() {
   LcdOp op("lcdDrawScope");
+  if (!scBufs()) return;   // sin RAM: no se dibuja
   LcdScopeCfg c;
   portENTER_CRITICAL(&lcdScopeMux);
   c = lcdScopeCfg;
@@ -3565,7 +3607,7 @@ static void lcdDrawScope() {
 
 #if XRT_MASTER
 // ---- interfaz del maestro: la arma xrtbox_maestro.h; aqui solo se dibuja ----
-static const int UI_MAX = 80;
+static const int UI_MAX = 64;   // la pantalla con mas cosas (la consola) usa unos 40
 static UiEl uiEls[UI_MAX];
 static int uiN = 0;
 static SemaphoreHandle_t uiMtx = nullptr;
@@ -3785,6 +3827,7 @@ static void lcdTask(void*) {
       vidClose();
       lcdRedraw.store(true);
     }
+    if (scLo) scBufsFree();   // osciloscopio quitado: su memoria se devuelve
     lcdFps10.store(0);
 #if XRT_MASTER
     // 4) en el maestro: su interfaz (la foto solo si se pide)
@@ -4775,8 +4818,9 @@ void setup() {
   Serial.println("[X-RTbox] ==== X-RTbox ESP32 ====");
   Serial.printf("[X-RTbox] Firmware %s (%s)\n", XRTBOX_FW_VERSION, XRTBOX_BOARD);
   if (bootCrashStage) {
-    Serial.printf("[X-RTbox] El arranque anterior se cayo en el paso '%s': %s (motivo %d)\n", bootStageName(bootCrashStage),
-                  bootReasonName(bootReason), bootReason);
+    Serial.printf("[X-RTbox] El arranque anterior se cayo en el paso '%s': %s (motivo %d)%s%s\n", bootStageName(bootCrashStage),
+                  bootReasonName(bootReason), bootReason, bootWhy[0] ? ", en: " : "", bootWhy);
+    if (bootAllocFail) Serial.printf("[X-RTbox] Antes se quedo sin memoria (pidio %u bytes)\n", (unsigned)bootAllocFail);
   }
   if (bootSafeLevel) {
     Serial.printf("[X-RTbox] MODO SEGURO %d: %s. Para salir, reinicia la placa (EN/RST o desde la app)\n", bootSafeLevel,
@@ -4843,7 +4887,7 @@ void setup() {
   bootSet(BS_RUNNING);
   void* vmArg = (safeBoot || bootSkip(BS_PROGRAM)) ? (void*)1 : nullptr;
   if (xTaskCreatePinnedToCore(vmTask, "xrtbox_vm", VM_STACK, vmArg, 1, nullptr, ARDUINO_RUNNING_CORE) != pdPASS &&
-      xTaskCreatePinnedToCore(vmTask, "xrtbox_vm", 24 * 1024, vmArg, 1, nullptr, ARDUINO_RUNNING_CORE) != pdPASS) {
+      xTaskCreatePinnedToCore(vmTask, "xrtbox_vm", VM_STACK_MIN, vmArg, 1, nullptr, ARDUINO_RUNNING_CORE) != pdPASS) {
     Serial.println("[X-RTbox] ERROR: no hay memoria para el interprete");
   }
   bootLogHeap("listo");
@@ -4856,14 +4900,14 @@ void loop() {
   uint32_t op = lcdOpSince.load();
   if (op && (int32_t)(millis() - op) > 12000) {   // con signo: op puede ir 1 ms por delante (millis() | 1)
     Serial.printf("[X-RTbox] La pantalla no responde (%s): se reinicia la placa (si se repite, arrancara sin pantalla)\n", (const char*)lcdOpName);
-    bootFailRestart(BS_SCREEN);
+    bootFailRestart(BS_SCREEN, (const char*)lcdOpName);
   }
 #endif
 #if XRT_MASTER
   uint32_t mb = mBeat.load();
   if (mb && (int32_t)(millis() - mb) > 20000) {   // la tarea del maestro lleva 20 s sin dar una vuelta
     Serial.printf("[X-RTbox] El maestro se quedo bloqueado (%s): se reinicia la placa\n", (const char*)mDoing);
-    bootFailRestart(BS_MASTER);
+    bootFailRestart(BS_MASTER, (const char*)mDoing);
   }
 #endif
   vTaskDelay(pdMS_TO_TICKS(1000));

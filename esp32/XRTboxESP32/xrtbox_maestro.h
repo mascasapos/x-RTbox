@@ -322,7 +322,7 @@ static void linkWrite(const char* s, size_t n) {   // salida de los programas de
 static char mSlaveSt[64] = "";        // estado (de la trama T): "RUN|Blink"
 static char mSlaveBoard[40] = "";
 static uint32_t mLastRx = 0;          // ultimo mensaje del esclavo
-static char mMsg[64] = "";            // ultimo aviso (abajo en la pantalla)
+static char mMsg[80] = "";            // ultimo aviso (abajo en la pantalla, dos lineas)
 static uint16_t mMsgCol = MC_GRAY;
 static uint32_t mMsgT = 0;
 static std::atomic<bool> mUiNeed(true);
@@ -337,15 +337,44 @@ static void mAlive(const char* what) {
   mBeat.store(millis() | 1u);
   mDoing = what;
 }
+// La tarea del enlace (Bluetooth y cable) apunta lo mismo: si una espera de la libreria Bluetooth
+// no vuelve, la pantalla y el tactil siguen funcionando y se avisa (sin reiniciar).
+static std::atomic<uint32_t> mWorkBeat(0);
+static const char* volatile mWorkDoing = "";
+static std::atomic<bool> mWorking(false);
+static std::atomic<bool> mWorkStuck(false);
+static void mWorkAlive(const char* what) {
+  mWorkBeat.store(millis() | 1u);
+  mWorkDoing = what;
+}
+
+static portMUX_TYPE mMsgMux = portMUX_INITIALIZER_UNLOCKED;   // mMsg y mBusyTxt (las escriben dos tareas)
+static uint32_t mMsgDur = 8000;
+
+static void mSetMsgV(uint32_t dur, uint16_t col, const char* fmt, va_list ap) {
+  char t[sizeof mMsg];
+  vsnprintf(t, sizeof t, fmt, ap);
+  portENTER_CRITICAL(&mMsgMux);
+  memcpy(mMsg, t, sizeof mMsg);
+  mMsgCol = col;
+  mMsgT = millis();
+  mMsgDur = dur;
+  portEXIT_CRITICAL(&mMsgMux);
+  mUiNeed.store(true);
+}
 
 static void mSetMsg(uint16_t col, const char* fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
-  vsnprintf(mMsg, sizeof mMsg, fmt, ap);
+  mSetMsgV(8000, col, fmt, ap);
   va_end(ap);
-  mMsgCol = col;
-  mMsgT = millis();
-  mUiNeed.store(true);
+}
+
+static void mSetMsgLong(uint16_t col, const char* fmt, ...) {   // aviso que se queda 30 s
+  va_list ap;
+  va_start(ap, fmt);
+  mSetMsgV(30000, col, fmt, ap);
+  va_end(ap);
 }
 
 static void mSlaveMsg(const char* t, size_t n) {   // trama de texto del esclavo
@@ -440,7 +469,7 @@ static void mCableFrame(char type, const uint8_t* d, size_t n) {
 
 static bool mCableSend(char type, const uint8_t* d, size_t n) {   // con acuse de recibo
   for (int att = 0; att < 3; att++) {
-    mAlive("enviando por el cable");
+    mWorkAlive("enviando por el cable");
     mCableAck = false;
     mCableFrame(type, d, n);
     uint32_t t0 = millis();
@@ -470,6 +499,7 @@ class MCliCB : public BLEClientCallbacks {
     mBleUp.store(false);
   }
 };
+static MCliCB mCliCb;
 
 static void mNotify(BLERemoteCharacteristic* ch, uint8_t* d, size_t n, bool isNotify) {
   (void)ch;
@@ -495,11 +525,17 @@ static bool mBleConnect() {
   if (mBleAddr.length() == 0) return false;
   if (!mCli) {
     mCli = BLEDevice::createClient();
-    mCli->setClientCallbacks(new MCliCB());
+    mCli->setClientCallbacks(&mCliCb);
   }
   BLEAddress addr(mBleAddr, mBleType);
-  mAlive("conectando por Bluetooth");
-  if (!mCli->connect(addr, mBleType, 6000)) return false;
+  mWorkAlive("conectando por Bluetooth");
+  if (!mCli->connect(addr, mBleType, 10000)) {
+    // Si la conexion no llega a tiempo, la libreria se queda con su semaforo cogido y el siguiente
+    // intento con el mismo cliente esperaria para siempre: la proxima vez, un cliente nuevo.
+    delete mCli;
+    mCli = nullptr;
+    return false;
+  }
   mCli->setMTU(247);
   BLERemoteService* svc = mCli->getService(BLEUUID(SERVICE_UUID));
   if (!svc) {
@@ -522,7 +558,7 @@ static bool mBleConnect() {
 
 static bool mBleSend(char type, const uint8_t* d, size_t n) {
   if (!mBleUp.load() || !mRxCh || !mCli || !mCli->isConnected()) return false;
-  mAlive("enviando por Bluetooth");
+  mWorkAlive("enviando por Bluetooth");
   static uint8_t buf[520];
   if (n + 1 > sizeof buf) return false;
   buf[0] = (uint8_t)type;
@@ -540,7 +576,7 @@ static void mBleScan() {
   sc->setActiveScan(true);
   sc->setInterval(100);
   sc->setWindow(99);
-  mAlive("buscando por Bluetooth");
+  mWorkAlive("buscando por Bluetooth");
   BLEScanResults* r = sc->start(4, false);
   if (r) {
     BLEUUID want(SERVICE_UUID);
@@ -609,8 +645,16 @@ static int mCalStep = 0;
 static int mCalRaw[3][2];
 static UiEl mEls[UI_MAX];
 static int mElN = 0;
-static bool mBusy = false;          // mandando un programa
+static volatile bool mBusy = false;   // la tarea del enlace esta haciendo algo (mandar, buscar, conectar)
 static char mBusyTxt[40] = "";
+
+static void mSetBusy(const char* t) {   // desde cualquier tarea: la pantalla se rehace en la del maestro
+  portENTER_CRITICAL(&mMsgMux);
+  snprintf(mBusyTxt, sizeof mBusyTxt, "%s", t);
+  mBusy = true;
+  portEXIT_CRITICAL(&mMsgMux);
+  mUiNeed.store(true);
+}
 
 static void uiAdd(uint8_t kind, int x, int y, int w, int h, uint16_t c, uint16_t c2, int scale, const char* t, uint8_t act) {
   if (mElN >= UI_MAX) return;
@@ -653,8 +697,15 @@ static void mTargetName(char* o, size_t n) {
 }
 
 static void mStateLine(char* o, size_t n, uint16_t& col) {
+  if (mWorkStuck.load()) {
+    snprintf(o, n, "ENLACE BLOQUEADO");
+    col = MC_RED;
+    return;
+  }
   if (mBusy) {
+    portENTER_CRITICAL(&mMsgMux);
     snprintf(o, n, "%s", mBusyTxt);
+    portEXIT_CRITICAL(&mMsgMux);
     col = MC_AMBER;
     return;
   }
@@ -729,10 +780,17 @@ static void mBuild() {
         uiTxt(LCD_W - 6 - (int)strlen(b) * 6, 32, 1, MC_GRAY, b);
       }
       // aviso
-      if (mMsg[0] && millis() - mMsgT < 8000) {
+      char msg[sizeof mMsg];
+      uint32_t msgT, msgDur;
+      portENTER_CRITICAL(&mMsgMux);
+      memcpy(msg, mMsg, sizeof msg);
+      msgT = mMsgT;
+      msgDur = mMsgDur;
+      portEXIT_CRITICAL(&mMsgMux);
+      if (msg[0] && millis() - msgT < msgDur) {
         char l1[41], l2[41];
-        snprintf(l1, sizeof l1, "%.40s", mMsg);
-        snprintf(l2, sizeof l2, "%.40s", strlen(mMsg) > 40 ? mMsg + 40 : "");
+        snprintf(l1, sizeof l1, "%.40s", msg);
+        snprintf(l2, sizeof l2, "%.40s", strlen(msg) > 40 ? msg + 40 : "");
         uiTxt(2, 212, 1, mMsgCol, l1);
         if (l2[0]) uiTxt(2, 222, 1, mMsgCol, l2);
       }
@@ -784,6 +842,9 @@ static void mBuild() {
     }
     case SCR_MENU: {
       uiTitle("MENU");
+      snprintf(b, sizeof b, "RAM %uK min %uK%s", (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMinFreeHeap() / 1024),
+               allocFails.load() ? " !" : "");
+      uiTxt(LCD_W - 30 - uiTextW(b, 1), 10, 1, MC_GRAY, b);
       static const char* items[] = {"CONSOLA", "EJECUTAR OTRA VEZ", "VER FOTO", "VER VIDEO", "RELEER LA SD", "CALIBRAR TACTIL", "GIRAR 180", "INVERTIR COLORES"};
       static const uint8_t acts[] = {ACT_CONSOLE, ACT_RUN, ACT_PHOTO, ACT_VIDEO, ACT_RESCAN, ACT_CAL, ACT_FLIP, ACT_INVERT};
       for (int i = 0; i < 8; i++) uiBtn(4, 30 + i * 31, LCD_W - 8, 28, items[i], acts[i], MC_NEON, 2);
@@ -853,15 +914,13 @@ static int mHit(int x, int y) {
 }
 
 // ---- acciones ----
-static void mShowBusy(const char* t) {
-  mBusy = true;
-  snprintf(mBusyTxt, sizeof mBusyTxt, "%s", t);
+static void mShowBusy(const char* t) {   // solo desde la tarea del maestro
+  mSetBusy(t);
   mBuild();
 }
 
-static void mLoadSelected() {
-  if (mProgs.empty()) { mSetMsg(MC_RED, "No hay programas en %s", mLibWhere()); return; }
-  const std::string& path = mProgs[mSel];
+static void mJobLoad(const char* pathC) {   // tarea del enlace: lee el programa y lo manda (o lo ejecuta aqui)
+  std::string path(pathC);
   File f = mLibFs().open(path.c_str(), FILE_READ);
   if (!f) { mSetMsg(MC_RED, "No se pudo leer %s", mBaseName(path).c_str()); return; }
   size_t sz = f.size();
@@ -889,7 +948,7 @@ static void mLoadSelected() {
   }
   char hdr[96];
   snprintf(hdr, sizeof hdr, "%u|%x|%s", (unsigned)code.size(), (unsigned)crc32((const uint8_t*)code.data(), code.size()), name.c_str());
-  mShowBusy("ENVIANDO 0%");
+  mSetBusy("ENVIANDO 0%");
   mConClear();
   bool ok = mSend('B', (const uint8_t*)hdr, strlen(hdr));
   size_t ch = mChunk(), last = 0;
@@ -899,14 +958,91 @@ static void mLoadSelected() {
     size_t pc = (off + n) * 100 / code.size();
     if (pc >= last + 20) {
       last = pc;
-      snprintf(mBusyTxt, sizeof mBusyTxt, "ENVIANDO %u%%", (unsigned)pc);
-      mBuild();
+      char t[24];
+      snprintf(t, sizeof t, "ENVIANDO %u%%", (unsigned)pc);
+      mSetBusy(t);
     }
   }
   if (ok) ok = mSend('E', nullptr, 0);
-  mBusy = false;
   if (ok) mSetMsg(MC_GREEN, "Enviado %s (%u bytes)", name.c_str(), (unsigned)code.size());
   else mSetMsg(MC_RED, "Fallo el envio: revisa el cable o el Bluetooth");
+}
+
+enum { MJ_CONNECT = 1, MJ_SCAN, MJ_LOAD, MJ_CMD };
+struct MJob {
+  uint8_t kind;
+  char arg;   // MJ_CMD: la orden (S o R); MJ_CONNECT: 1 = reconexion sin avisos
+  char path[100];
+};
+static QueueHandle_t mJobQ = nullptr;
+
+// Encarga un trabajo a la tarea del enlace (uno cada vez)
+static bool mPost(uint8_t kind, char arg = 0, const char* path = nullptr) {
+  if (!mJobQ) return false;
+  if (mWorkStuck.load()) {
+    mSetMsg(MC_RED, "El enlace con el esclavo se quedo bloqueado: reinicia el maestro");
+    return false;
+  }
+  if (mWorking.load()) {
+    mSetMsg(MC_AMBER, "Espera: el maestro esta %s", mWorkDoing[0] ? (const char*)mWorkDoing : "ocupado");
+    return false;
+  }
+  MJob j;
+  memset(&j, 0, sizeof j);
+  j.kind = kind;
+  j.arg = arg;
+  if (path) snprintf(j.path, sizeof j.path, "%s", path);
+  mWorking.store(true);
+  if (xQueueSend(mJobQ, &j, 0) != pdTRUE) {
+    mWorking.store(false);
+    return false;
+  }
+  return true;
+}
+
+static void mJobConnect(bool quiet) {
+  if (!quiet) mSetBusy("CONECTANDO BT");
+  bool ok = mBleConnect();
+  if (ok) {
+    char m[8];
+    snprintf(m, sizeof m, "%u", (unsigned)mBleMtu);
+    mBleSend('M', (const uint8_t*)m, strlen(m));
+    mBleSend('I', nullptr, 0);
+    mSetMsg(MC_GREEN, "Conectado a %s", mBleName.c_str());
+  } else if (!quiet) {
+    mSetMsg(MC_RED, "No se pudo conectar con %s (si el movil esta enlazado con el, desenlazalo)", mBleName.c_str());
+  }
+}
+
+static void mWorkerTask(void*) {
+  MJob j;
+  for (;;) {
+    if (xQueueReceive(mJobQ, &j, portMAX_DELAY) != pdTRUE) continue;
+    mWorking.store(true);
+    mWorkAlive("trabajando");
+    switch (j.kind) {
+      case MJ_CONNECT:
+        mJobConnect(j.arg == 1);
+        break;
+      case MJ_SCAN:
+        mSetBusy("BUSCANDO...");
+        mBleScan();
+        if (mFound.empty()) mSetMsg(MC_AMBER, "No se encontro ningun X-RTbox por Bluetooth");
+        break;
+      case MJ_LOAD:
+        mJobLoad(j.path);
+        break;
+      case MJ_CMD:
+        mWorkAlive("mandando una orden");
+        if (!mSend(j.arg, nullptr, 0)) mSetMsg(MC_RED, "El esclavo no responde");
+        break;
+    }
+    mBusy = false;
+    mWorkBeat.store(0);
+    mWorkDoing = "";
+    mWorking.store(false);
+    mUiNeed.store(true);
+  }
 }
 
 static void mCalTap(int rx, int ry) {
@@ -961,22 +1097,23 @@ static void mAction(int act) {
       mScr = SCR_TARGET;
       break;
     case ACT_LOAD:
-      mLoadSelected();
+      if (mProgs.empty()) mSetMsg(MC_RED, "No hay programas en %s", mLibWhere());
+      else mPost(MJ_LOAD, 0, mProgs[mSel].c_str());
       break;
     case ACT_STOP:
       if (mTarget == MT_LOCAL) {
         cmdStop.store(true);
         interp.requestStop();
-      } else if (!mSend('S', nullptr, 0)) {
-        mSetMsg(MC_RED, "El esclavo no responde");
+      } else {
+        mPost(MJ_CMD, 'S');
       }
       break;
     case ACT_RUN:
       if (mTarget == MT_LOCAL) {
         cmdRun.store(true);
         interp.requestStop();
-      } else if (!mSend('R', nullptr, 0)) {
-        mSetMsg(MC_RED, "El esclavo no responde");
+      } else {
+        mPost(MJ_CMD, 'R');
       }
       mScr = SCR_HOME;
       break;
@@ -993,12 +1130,14 @@ static void mAction(int act) {
       mConClear();
       break;
     case ACT_SCAN:
-      mShowBusy("BUSCANDO...");
-      mBleScan();
-      mBusy = false;
-      if (mFound.empty()) mSetMsg(MC_AMBER, "No se encontro ningun X-RTbox por Bluetooth");
+      if (!bleStackUp) mSetMsg(MC_RED, "El Bluetooth no arranco (modo seguro): reinicia la placa");
+      else mPost(MJ_SCAN);
       break;
     case ACT_TGT_CABLE:
+      if (mWorking.load()) {
+        mSetMsg(MC_AMBER, "Espera: el maestro esta %s", (const char*)mWorkDoing);
+        break;
+      }
       mTarget = MT_CABLE;
       mOpenTarget();
       mSaveSettings();
@@ -1006,6 +1145,10 @@ static void mAction(int act) {
       mSetMsg(MC_WHITE, "Esclavo por cable: esperando respuesta");
       break;
     case ACT_TGT_LOCAL:
+      if (mWorking.load()) {
+        mSetMsg(MC_AMBER, "Espera: el maestro esta %s", (const char*)mWorkDoing);
+        break;
+      }
       mTarget = MT_LOCAL;
       mOpenTarget();
       mSaveSettings();
@@ -1034,7 +1177,13 @@ static void mAction(int act) {
       mScr = SCR_HOME;
       return;
     case ACT_RESCAN:
+      if (mWorking.load()) {
+        mSetMsg(MC_AMBER, "Espera: el maestro esta %s", (const char*)mWorkDoing);
+        mScr = SCR_HOME;
+        break;
+      }
       mShowBusy("LEYENDO LA SD");
+      mAlive("leyendo la SD");
       mSdMount();
       mScanSd();
       mBusy = false;
@@ -1062,7 +1211,7 @@ static void mAction(int act) {
         if (k < (int)mProgs.size()) mSel = k;
       } else if (act >= ACT_TGT_BLE0 && act < ACT_TGT_BLE0 + 4) {
         size_t i = (size_t)(act - ACT_TGT_BLE0);
-        if (i < mFound.size()) {
+        if (i < mFound.size() && !mWorking.load()) {
           mTarget = MT_BLE;
           mBleAddr = mFound[i].addr;
           mBleType = mFound[i].type;
@@ -1070,18 +1219,7 @@ static void mAction(int act) {
           mOpenTarget();
           mSaveSettings();
           mScr = SCR_HOME;
-          mShowBusy("CONECTANDO BT");
-          bool ok = mBleConnect();
-          mBusy = false;
-          if (ok) {
-            char m[8];
-            snprintf(m, sizeof m, "%u", (unsigned)mBleMtu);
-            mBleSend('M', (const uint8_t*)m, strlen(m));
-            mBleSend('I', nullptr, 0);
-            mSetMsg(MC_GREEN, "Conectado a %s", mBleName.c_str());
-          } else {
-            mSetMsg(MC_RED, "No se pudo conectar con %s", mBleName.c_str());
-          }
+          mPost(MJ_CONNECT);
         }
       }
       break;
@@ -1095,6 +1233,8 @@ static void mAction(int act) {
 static void masterSetup(bool withSd) {
   if (!uiMtx) uiMtx = xSemaphoreCreateMutex();   // sin pantalla (modo seguro) no se creo antes
   mNoteQ = xQueueCreate(16, sizeof(MNote));
+  mJobQ = xQueueCreate(1, sizeof(MJob));
+  xTaskCreatePinnedToCore(mWorkerTask, "xrtbox_link", 8192, nullptr, 1, nullptr, 0);
   mLoadSettings();
   tpInit();
   // LED RGB apagado (anodo comun) y altavoz desactivado
@@ -1147,33 +1287,46 @@ static void mGoHome() {
 }
 
 static void masterTask(void*) {
-  if (bootSafeLevel) mSetMsg(MC_AMBER, "MODO SEGURO: la placa se reinicio sola al arrancar. Reiniciala para salir.");
-  else if (mTarget != MT_LOCAL) mOpenTarget();
+  if (bootSafeLevel) mSetMsgLong(MC_AMBER, "MODO SEGURO: la placa se reinicio sola al arrancar. Reiniciala para salir.");
+  else {
+    if (bootCrashStage) {
+      mSetMsgLong(MC_AMBER, "Se reinicio: %s en %s%s%s%s", bootReasonName(bootReason), bootStageName(bootCrashStage),
+                  bootWhy[0] ? " (" : "", bootWhy, bootWhy[0] ? ")" : "");
+      if (bootAllocFail) {
+        char t[80];
+        snprintf(t, sizeof t, "%s. Le falto memoria (%u bytes)", mMsg, (unsigned)bootAllocFail);
+        mSetMsgLong(MC_AMBER, "%s", t);
+      }
+    }
+    if (mTarget != MT_LOCAL) mOpenTarget();
+  }
   mBuild();
   bool wasDown = false;
   int downN = 0;
   uint32_t lastPing = 0, lastInfo = 0, lastUi = 0, lastBleTry = 0;
   for (;;) {
     mAlive("");
-    // mensajes del esclavo
-    mCablePoll();
+    // mensajes del esclavo (el cable lo lee la tarea del enlace mientras manda algo)
+    if (!mWorking.load()) mCablePoll();
     MNote nt;
     while (mNoteQ && xQueueReceive(mNoteQ, &nt, 0) == pdTRUE) mSlaveMsg(nt.d, nt.n);
     uint32_t now = millis();
-    if (mTarget == MT_CABLE && now - lastPing > 1500) {   // mantiene vivo el enlace (el esclavo contesta)
+    if (mTarget == MT_CABLE && !mWorking.load() && now - lastPing > 1500) {   // mantiene vivo el enlace (el esclavo contesta)
       lastPing = now;
       mCableFrame(now - lastInfo > 4000 ? 'I' : 'P', nullptr, 0);
       if (now - lastInfo > 4000) lastInfo = now;
     }
-    if (mTarget == MT_BLE && bleStackUp && !bootSafeLevel && !mBleUp.load() && now - lastBleTry > 15000 && mScr == SCR_HOME) {   // reconexion
+    if (mTarget == MT_BLE && bleStackUp && !bootSafeLevel && !mBleUp.load() && !mWorking.load() && !mWorkStuck.load() &&
+        now - lastBleTry > 15000) {   // reconexion en segundo plano (la pantalla no espera)
       lastBleTry = now;
-      if (mBleConnect()) {
-        char m[8];
-        snprintf(m, sizeof m, "%u", (unsigned)mBleMtu);
-        mBleSend('M', (const uint8_t*)m, strlen(m));
-        mBleSend('I', nullptr, 0);
-      }
-      mUiNeed.store(true);
+      mPost(MJ_CONNECT, 1);
+    }
+    // la tarea del enlace lleva un minuto con lo mismo: la libreria Bluetooth no ha vuelto
+    uint32_t wb = mWorkBeat.load();
+    if (wb && !mWorkStuck.load() && (int32_t)(now - wb) > 60000) {
+      mWorkStuck.store(true);
+      mSetMsgLong(MC_RED, "El enlace con el esclavo se quedo bloqueado (%s): reinicia el maestro", (const char*)mWorkDoing);
+      Serial.printf("[X-RTbox] Enlace con el esclavo bloqueado (%s)\n", (const char*)mWorkDoing);
     }
     if (mLibChanged.exchange(false)) {
       mScanSd();

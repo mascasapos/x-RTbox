@@ -1648,6 +1648,19 @@ public class EspLink {
         }
     }
 
+    /** Detalles opcionales del campo de arranque: que se bloqueo y si falto memoria. */
+    private static String bootExtra(String[] q, int from) {
+        StringBuilder b = new StringBuilder();
+        if (q.length > from && !q[from].trim().isEmpty()) b.append(" [").append(q[from].trim()).append("]");
+        try {
+            long mem = q.length > from + 1 ? Long.parseLong(q[from + 1].trim()) : 0;
+            if (mem > 0) b.append(". Antes le faltó memoria (pidió ").append(mem).append(" bytes)");
+        } catch (NumberFormatException e) {
+            // sin dato
+        }
+        return b.toString();
+    }
+
     /** Texto para el usuario a partir del campo de arranque de la trama T ("" si no hay nada que contar). */
     static String bootReportText(String f, boolean master) {
         try {
@@ -1656,7 +1669,7 @@ public class EspLink {
                 int level = Integer.parseInt(q[0]), stage = Integer.parseInt(q[1]), reason = Integer.parseInt(q[2]);
                 StringBuilder b = new StringBuilder();
                 b.append("La placa se ha reiniciado sola varias veces mientras arrancaba (")
-                        .append(bootReasonName(reason)).append(", en el paso: ").append(bootStageName(stage, master)).append(").\n\n");
+                        .append(bootReasonName(reason)).append(", en el paso: ").append(bootStageName(stage, master)).append(bootExtra(q, 3)).append(").\n\n");
                 if (level >= 2) {
                     b.append("Para que puedas verla ha arrancado solo con el USB: sin Bluetooth, sin pantalla, sin tarjeta SD y sin ejecutar el programa guardado.");
                 } else {
@@ -1671,7 +1684,7 @@ public class EspLink {
             if (f.startsWith("C")) {
                 String[] q = f.substring(1).split(",");
                 int stage = Integer.parseInt(q[0]), reason = Integer.parseInt(q[1]);
-                return "La placa se reinició sola (" + bootReasonName(reason) + ", en: " + bootStageName(stage, master) + "). Ya funciona.";
+                return "La placa se reinició sola (" + bootReasonName(reason) + ", en: " + bootStageName(stage, master) + bootExtra(q, 2) + "). Ya funciona.";
             }
         } catch (RuntimeException e) {
             // campo raro: no se cuenta nada
