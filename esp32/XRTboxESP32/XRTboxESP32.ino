@@ -2702,7 +2702,18 @@ static uint64_t mediaUsed() {
   return LittleFS.usedBytes();
 }
 #if XRT_E32
-// con tarjeta: todo en la carpeta /xrtbox de la SD
+// La ESP32-32E guarda foto y video en la memoria interna o en la tarjeta SD (en su carpeta /xrtbox):
+// cada sitio tiene su foto y su video, y se elige cual se ve (mediaLoc) y donde se guarda lo que llega.
+static int mediaLoc = 0;   // 0 memoria interna, 1 tarjeta SD
+static void mediaUseMem() {
+  mediaFs = &LittleFS;
+  IMG_PATH = "/xrtbox_imagen.rgb";
+  IMG_TMP = "/xrtbox_imagen.tmp";
+  VID_PATH = "/xrtbox_video.xrv";
+  VID_TMP = "/xrtbox_video.tmp";
+  MODE_PATH = "/xrtbox_pantalla.txt";
+  mediaLoc = 0;
+}
 static void mediaUseSd() {
   mediaFs = &SD;
   IMG_PATH = "/xrtbox/imagen.rgb";
@@ -2710,6 +2721,15 @@ static void mediaUseSd() {
   VID_PATH = "/xrtbox/video.xrv";
   VID_TMP = "/xrtbox/video.tmp";
   MODE_PATH = "/xrtbox/pantalla.txt";
+  mediaLoc = 1;
+}
+static fs::FS& mediaFsAt(int loc) { return loc ? (fs::FS&)SD : (fs::FS&)LittleFS; }
+static const char* mediaPathAt(int loc, bool video) {
+  return loc ? (video ? "/xrtbox/video.xrv" : "/xrtbox/imagen.rgb") : (video ? "/xrtbox_video.xrv" : "/xrtbox_imagen.rgb");
+}
+static bool mediaHave(int loc, bool video) {
+  if (loc == 1 && !sdMounted.load()) return false;
+  return mediaFsAt(loc).exists(mediaPathAt(loc, video));
 }
 #endif
 // ajustes de la pantalla (la 32E los guarda: girar 180 grados e invertir colores)
@@ -3367,6 +3387,42 @@ static void lcdStopVideoSync() {
   for (int i = 0; i < 300 && lcdVideoOpen.load(); i++) delay(5);
 }
 
+#if XRT_E32
+// Elige de donde salen la foto y el video que se ven (y donde se guardan los que lleguen)
+static bool mediaSelect(int loc) {
+  if (loc != 0 && loc != 1) return false;
+  if (loc == 1 && !sdMounted.load()) return false;
+  if (loc == mediaLoc) return true;
+  lcdStopVideoSync();   // el video abierto es del otro sitio
+  if (loc) mediaUseSd();
+  else mediaUseMem();
+  Preferences pr;
+  if (pr.begin("xrtbox", false)) {
+    pr.putUChar("mloc", (uint8_t)loc);
+    pr.end();
+  }
+  lcdRedraw.store(true);
+  lcdStatusReq.store(true);
+  lcdWake();
+  return true;
+}
+// bytes que puede ocupar un video nuevo en ese sitio (el que hay alli se sustituye)
+static long mediaFreeAt(int loc) {
+  if (loc == 1 && !sdMounted.load()) return 0;
+  uint64_t tot = loc ? SD.totalBytes() : LittleFS.totalBytes(), used = loc ? SD.usedBytes() : LittleFS.usedBytes();
+  long vb = 0;
+  File f = mediaFsAt(loc).open(mediaPathAt(loc, true), "r");
+  if (f) {
+    vb = (long)f.size();
+    f.close();
+  }
+  int64_t a = (int64_t)tot - (int64_t)used + vb - 48 * 1024;
+  if (a < 0) a = 0;
+  if (a > 0x7FFFFFFF) a = 0x7FFFFFFF;
+  return (long)a;
+}
+#endif
+
 static void lcdSendStatus() {
   if (!ctlQueue) return;   // aun arrancando (la memoria puede estar montandose): la app lo pide al enlazar
   static const char* names[] = {"logo", "imagen", "video", "osciloscopio", "ocupada", "maestro"};
@@ -3382,8 +3438,21 @@ static void lcdSendStatus() {
   long avail = (long)(long)mediaTotal() - (long)(long)mediaUsed() + (long)vbytes - 48L * 1024;
   if (avail < 0) avail = 0;
   int s = lcdShowing.load();
-  sendCtlQuiet('F', "%s|%d|%d|%d|%d|%ld|%d|%u", names[s < 0 || s > 5 ? 0 : s], MFS.exists(IMG_PATH) ? 1 : 0,
-               fr, fps, sc, avail, lcdFps10.load(), (unsigned)vbytes);
+  // despues: tarjeta SD|sitio que se ve|libre para video en la memoria|libre en la SD|que hay (bits: foto y
+  // video de la memoria, foto y video de la SD)
+#if XRT_E32
+  bool sd = sdMounted.load();
+  int have = (mediaHave(0, false) ? 1 : 0) | (mediaHave(0, true) ? 2 : 0) | (mediaHave(1, false) ? 4 : 0) | (mediaHave(1, true) ? 8 : 0);
+  long memFree = mediaFreeAt(0), sdFree = sd ? mediaFreeAt(1) : 0;
+  int loc = mediaLoc;
+#else
+  bool sd = false;
+  int have = (MFS.exists(IMG_PATH) ? 1 : 0) | (vbytes ? 2 : 0);
+  long memFree = avail, sdFree = 0;
+  int loc = 0;
+#endif
+  sendCtlQuiet('F', "%s|%d|%d|%d|%d|%ld|%d|%u|%d|%d|%ld|%ld|%d", names[s < 0 || s > 5 ? 0 : s], MFS.exists(IMG_PATH) ? 1 : 0,
+               fr, fps, sc, avail, lcdFps10.load(), (unsigned)vbytes, sd ? 1 : 0, loc, memFree, sdFree, have);
 }
 
 // ---- osciloscopio en la pantalla (horizontal, 320x172) ----
@@ -3946,6 +4015,41 @@ static void lcdControl(const char* p, size_t len, int dest) {
     sendCtl('K', "Imagen borrada de la placa");
   } else if (s == "i") {
     lcdStatusReq.store(true);
+  } else if (s.size() == 2 && (s[0] == 'm' || s[0] == 'p' || s[0] == 'w') && (s[1] == '0' || s[1] == '1')) {
+    // m: elige el sitio (0 memoria interna, 1 tarjeta SD); p: y ensena su foto; w: y reproduce su video
+#if XRT_E32
+    if (!mediaSelect(s[1] - '0')) {
+      sendCtl('!', "No hay tarjeta SD en la placa");
+      lcdStatusReq.store(true);
+      lcdWake();
+      return;
+    }
+#endif
+    if (s[0] == 'p') {
+      if (!MFS.exists(IMG_PATH)) {
+        sendCtl('!', "No hay foto ahi");
+      } else {
+        lcdWantVideo.store(false);
+        lcdSaveMode(false);
+#if XRT_MASTER
+        lcdShowMedia.store(true);   // hasta que se toque la pantalla
+#endif
+        lcdRedraw.store(true);
+        sendCtl('K', "Foto en la pantalla de la placa");
+      }
+    } else if (s[0] == 'w') {
+      if (!MFS.exists(VID_PATH)) {
+        sendCtl('Z', "0|No hay ningun video ahi");
+      } else {
+#if XRT_MASTER
+        lcdShowMedia.store(true);
+#endif
+        lcdWantVideo.store(true);
+        lcdSaveMode(true);
+        sendCtl('K', "Reproduciendo el video en la pantalla de la placa");
+      }
+    }
+    lcdStatusReq.store(true);
   }
   lcdWake();
 }
@@ -3966,10 +4070,13 @@ static void imgFail(const char* why) {
 static void imgBegin(const char* p, size_t len) {
   std::string h(p, len);
   unsigned long bytes = 0, crc = 0;
-  int w = 0, hh = 0;
+  int w = 0, hh = 0, dest = -1;
   if (imgFile) imgFile.close();
   imgActive = false;
-  if (sscanf(h.c_str(), "%lu|%lx|%d|%d", &bytes, &crc, &w, &hh) != 4) { imgFail("cabecera de imagen no valida"); return; }
+  if (sscanf(h.c_str(), "%lu|%lx|%d|%d|%d", &bytes, &crc, &w, &hh, &dest) < 4) { imgFail("cabecera de imagen no valida"); return; }
+#if XRT_E32
+  if (dest >= 0 && !mediaSelect(dest)) { imgFail("no hay tarjeta SD en la placa"); return; }   // donde se guarda
+#endif
   if (w != LCD_W || hh != LCD_H || bytes != (unsigned long)w * hh * 2) {
     char m[80];
     snprintf(m, sizeof m, "la imagen debe ser de %dx%d", LCD_W, LCD_H);
@@ -4030,8 +4137,12 @@ static void vupBegin(const char* p, size_t len) {
   unsigned long bytes = 0, crc = 0;
   if (vupFile) vupFile.close();
   vupActive = false;
-  if (sscanf(h.c_str(), "%lu|%lx", &bytes, &crc) != 2) { vupFail("cabecera de video no valida"); return; }
+  int dest = -1;
+  if (sscanf(h.c_str(), "%lu|%lx|%d", &bytes, &crc, &dest) < 2) { vupFail("cabecera de video no valida"); return; }
   lcdStopVideoSync();   // libera el fichero del video anterior
+#if XRT_E32
+  if (dest >= 0 && !mediaSelect(dest)) { vupFail("no hay tarjeta SD en la placa"); return; }   // donde se guarda
+#endif
   MFS.remove(VID_TMP);
   MFS.remove(VID_PATH);
   long avail = (long)(long)mediaTotal() - (long)(long)mediaUsed() - 32L * 1024;
@@ -4082,7 +4193,66 @@ static void vupEnd() {
 //  Protocolo (igual por Bluetooth, USB y el cable del maestro)
 // ---------------------------------------------------------------------
 // Programa nuevo para el interprete (de la app, del maestro o de la SD del propio maestro)
+// El interprete corre en su tarea, con una pila de 24-40 KB. El maestro la crea solo cuando va a
+// ejecutar un programa el mismo (destino ESTE MAESTRO) y la quita al mandar a un esclavo: como mando
+// no le hace falta, y esa RAM es la que le faltaba al Bluetooth.
+static void vmTask(void* arg);
+#define VM_NO_STORED ((void*)2)
+static portMUX_TYPE vmMux = portMUX_INITIALIZER_UNLOCKED;
+static bool vmAlive = false;
+static std::atomic<bool> vmQuit(false);
+static bool vmStart(void* arg) {
+  portENTER_CRITICAL(&vmMux);
+  bool alive = vmAlive;
+  vmAlive = true;
+  vmQuit.store(false);
+  portEXIT_CRITICAL(&vmMux);
+  if (alive) return true;
+  if (xTaskCreatePinnedToCore(vmTask, "xrtbox_vm", VM_STACK, arg, 1, nullptr, ARDUINO_RUNNING_CORE) != pdPASS &&
+      xTaskCreatePinnedToCore(vmTask, "xrtbox_vm", VM_STACK_MIN, arg, 1, nullptr, ARDUINO_RUNNING_CORE) != pdPASS) {
+    portENTER_CRITICAL(&vmMux);
+    vmAlive = false;
+    portEXIT_CRITICAL(&vmMux);
+    Serial.printf("[X-RTbox] ERROR: no hay memoria para el interprete (RAM libre %u)\n", (unsigned)ESP.getFreeHeap());
+    return false;
+  }
+  return true;
+}
+#if XRT_MASTER
+static void vmRelease() {   // el maestro deja de ejecutar programas el mismo
+  bool alive;
+  portENTER_CRITICAL(&vmMux);
+  alive = vmAlive;
+  if (alive) vmQuit.store(true);
+  portEXIT_CRITICAL(&vmMux);
+  if (alive) {
+    cmdStop.store(true);
+    interp.requestStop();
+  }
+}
+// en la tarea del interprete: para el programa, libera lo cargado y decide si se va
+static bool vmMaybeQuit() {
+  if (pendingClaim.load() || pendingReady.load()) return false;   // llega un programa: se queda
+  if (progState.load() == ST_RUN || progState.load() == ST_FIN) {
+    progState.store(ST_STOP);
+    hal.resetHardware();
+  }
+  interp.unload();
+  bool quit;
+  portENTER_CRITICAL(&vmMux);
+  quit = vmQuit.load() && !pendingClaim.load();
+  if (quit) vmAlive = false;
+  portEXIT_CRITICAL(&vmMux);
+  if (quit) Serial.printf("[X-RTbox] Maestro: interprete apagado (RAM libre %u)\n", (unsigned)ESP.getFreeHeap());
+  return quit;
+}
+#endif
+
 static bool submitProgram(const std::string& name, std::string& code) {
+  if (!vmStart(VM_NO_STORED)) {
+    sendCtl('!', "No hay memoria para ejecutar el programa");
+    return false;
+  }
   bool idle = false;
   if (!pendingClaim.compare_exchange_strong(idle, true)) {
     sendCtl('!', "Ocupado cargando otro programa");
@@ -4098,6 +4268,7 @@ static bool submitProgram(const std::string& name, std::string& code) {
 
 static void linkCommand(const char* p, size_t len);
 #if XRT_MASTER
+static void mRemoteCmd(const std::string& s);
 static void mLibSave(const std::string& name, const std::string& code);
 static void mLibList();
 static void mLibDelete(const std::string& name);
@@ -4170,7 +4341,12 @@ static void handleIncoming(const uint8_t* d, size_t n, RxState& rx) {
       rx.buf.shrink_to_fit();
       return;
     }
-    case 'R': cmdRun.store(true); interp.requestStop(); return;
+    case 'R':
+      if (vmStart(VM_NO_STORED)) {
+        cmdRun.store(true);
+        interp.requestStop();
+      }
+      return;
     case 'S': cmdStop.store(true); interp.requestStop(); return;
     case 'I': cmdInfo.store(true); return;
     case 'P': return;  // ping (mantiene viva la conexion USB)
@@ -4448,6 +4624,7 @@ static void linkCommand(const char* p, size_t len) {
 #if XRT_MASTER
   if (s[0] == 'l') { mLibList(); return; }
   if (s[0] == 'd') { mLibDelete(s.substr(1)); return; }
+  if (strchr("stbumgxyo", s[0])) { mRemoteCmd(s); return; }   // mando del maestro desde el movil
 #else
   if (s[0] == 'l' || s[0] == 'd') { sendCtl('!', "Esta placa no tiene biblioteca en SD (es la del maestro ESP32-32E)"); return; }
 #endif
@@ -4782,8 +4959,10 @@ static void vmStep() {
 
 static void vmTask(void* arg) {
   bool safeBoot = arg != nullptr;
-  evSem = xSemaphoreCreateBinary();
-  if (safeBoot) {
+  if (!evSem) evSem = xSemaphoreCreateBinary();
+  if (arg == VM_NO_STORED) {
+    // creado al mandar o ejecutar un programa: no se arranca el guardado
+  } else if (safeBoot) {
     if (bootSkip(BS_PROGRAM)) Serial.println("[X-RTbox] MODO SEGURO: no se ejecuta el programa guardado");
     else Serial.println("[X-RTbox] Arranque seguro (BOOT pulsado): no se ejecuta el programa guardado");
   } else {
@@ -4796,7 +4975,15 @@ static void vmTask(void* arg) {
       Serial.println("[X-RTbox] No hay programa guardado. Mandalo desde la app.");
     }
   }
-  for (;;) vmStep();
+  for (;;) {
+    vmStep();
+#if XRT_MASTER
+    if (vmQuit.load() && vmMaybeQuit()) {
+      vTaskDelete(nullptr);   // la pila (24 KB) vuelve a la memoria libre
+      return;
+    }
+#endif
+  }
 }
 
 // ---------------------------------------------------------------------
@@ -4886,10 +5073,12 @@ void setup() {
   Serial.printf("[X-RTbox] Memoria libre: %u bytes\n", (unsigned)ESP.getFreeHeap());
   bootSet(BS_RUNNING);
   void* vmArg = (safeBoot || bootSkip(BS_PROGRAM)) ? (void*)1 : nullptr;
-  if (xTaskCreatePinnedToCore(vmTask, "xrtbox_vm", VM_STACK, vmArg, 1, nullptr, ARDUINO_RUNNING_CORE) != pdPASS &&
-      xTaskCreatePinnedToCore(vmTask, "xrtbox_vm", VM_STACK_MIN, vmArg, 1, nullptr, ARDUINO_RUNNING_CORE) != pdPASS) {
-    Serial.println("[X-RTbox] ERROR: no hay memoria para el interprete");
-  }
+#if XRT_MASTER
+  if (mTarget == MT_LOCAL) vmStart(vmArg);   // el maestro, solo si ejecuta programas el mismo
+  else Serial.println("[X-RTbox] Maestro: manda a un esclavo, el interprete no se crea (ahorra RAM)");
+#else
+  vmStart(vmArg);
+#endif
   bootLogHeap("listo");
 }
 

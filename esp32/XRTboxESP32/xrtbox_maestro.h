@@ -262,20 +262,29 @@ static void mLibDelete(const std::string& name) {
 
 static bool mSdMount() {
   if (sdMounted.load()) {
+    if (mediaLoc == 1) lcdStopVideoSync();   // el video de la SD se cierra antes de desmontarla
     SD.end();
     sdMounted.store(false);
   }
   pinMode(SD_CS, OUTPUT);
   digitalWrite(SD_CS, HIGH);
   SPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
-  if (!SD.begin(SD_CS, SPI, 20000000)) {
-    mediaFs = &LittleFS;
+  if (!SD.begin(SD_CS, SPI, 20000000, "/sd", 3)) {   // 3 archivos abiertos a la vez (cada uno reserva su bufer)
+    mediaUseMem();
     return false;
   }
   SD.mkdir("/xrtbox");
   SD.mkdir(LIB_DIR);
   sdMounted.store(true);
-  mediaUseSd();
+  // foto y video: del sitio elegido la ultima vez (al principio, la SD)
+  Preferences pr;
+  uint8_t loc = 1;
+  if (pr.begin("xrtbox", true)) {
+    loc = pr.getUChar("mloc", 1);
+    pr.end();
+  }
+  if (loc) mediaUseSd();
+  else mediaUseMem();
   return true;
 }
 
@@ -287,6 +296,7 @@ static char mCon[CON_LINES][CON_COLS + 1];
 static int mConHead = 0, mConN = 0, mConCol = 0;
 static portMUX_TYPE mConMux = portMUX_INITIALIZER_UNLOCKED;
 static std::atomic<bool> mConDirty(false);
+static std::atomic<uint32_t> mConSeq(0);   // cambia con cada cosa nueva en la consola (el movil la pide entonces)
 
 static void mConNewLine() {
   mConHead = (mConHead + 1) % CON_LINES;
@@ -318,6 +328,7 @@ static void mConsole(const char* s, size_t n) {
   }
   portEXIT_CRITICAL(&mConMux);
   mConDirty.store(true);
+  mConSeq.fetch_add(1);
 }
 
 static void mConClear() {
@@ -325,6 +336,7 @@ static void mConClear() {
   mConHead = mConN = mConCol = 0;
   portEXIT_CRITICAL(&mConMux);
   mConDirty.store(true);
+  mConSeq.fetch_add(1);
 }
 
 static void linkWrite(const char* s, size_t n) {   // salida de los programas del propio maestro
@@ -500,6 +512,8 @@ static bool mCableSend(char type, const uint8_t* d, size_t n) {   // con acuse d
 // ---- por Bluetooth: el maestro es cliente del servicio X-RTbox del esclavo ----
 struct MNote { uint16_t n; char d[246]; };
 static QueueHandle_t mNoteQ = nullptr;
+struct MRemote { uint8_t act; int8_t src; char name[64]; };   // orden del movil para la tarea del maestro
+static QueueHandle_t mRemoteQ = nullptr;
 static BLEClient* mCli = nullptr;
 static BLERemoteCharacteristic* mRxCh = nullptr;
 static std::atomic<bool> mBleUp(false);
@@ -531,6 +545,7 @@ static void mBleDisconnect() {
   mRxCh = nullptr;
 }
 
+static bool mBleRamOk(const char* what);
 static bool mBleConnect() {
   if (!bleStackUp) {
     mSetMsg(MC_RED, "El Bluetooth no arranco (modo seguro)");
@@ -538,6 +553,7 @@ static bool mBleConnect() {
   }
   mBleDisconnect();
   if (mBleAddr.length() == 0) return false;
+  if (!mBleRamOk("conectar")) return false;
   if (!mCli) {
     mCli = BLEDevice::createClient();
     mCli->setClientCallbacks(&mCliCb);
@@ -581,33 +597,84 @@ static bool mBleSend(char type, const uint8_t* d, size_t n) {
   return mRxCh->writeValue(buf, n + 1, true);
 }
 
+// Busqueda: sin avisador, la libreria guarda en la RAM CADA aparato que oye (moviles, relojes, la
+// tele, los auriculares del vecino...) hasta que acaba: en una casa con muchos se comia la memoria del
+// maestro y se reiniciaba ("le falto memoria"). Ahora se le pide que no guarde nada y aqui se apuntan
+// solo los X-RTbox (como mucho 4). Y escucha la mitad del tiempo, que gasta menos corriente.
+struct MSeen { char name[24]; char addr[18]; uint8_t type; int8_t rssi; };
+static MSeen mSeen[4];
+static volatile int mSeenN = 0;
+static portMUX_TYPE mSeenMux = portMUX_INITIALIZER_UNLOCKED;
+static BLEUUID* mWantUuid = nullptr;
+
+class MScanCB : public BLEAdvertisedDeviceCallbacks {
+  void onResult(BLEAdvertisedDevice d) override {
+    bool named = d.haveName() && d.getName().startsWith("X-RTbox");
+    bool ours = named || (mWantUuid && d.haveServiceUUID() && d.isAdvertisingService(*mWantUuid));
+    if (!ours) return;
+    MSeen e;
+    String a = d.getAddress().toString();
+    snprintf(e.addr, sizeof e.addr, "%s", a.c_str());
+    snprintf(e.name, sizeof e.name, "%s", d.haveName() ? d.getName().c_str() : a.c_str());
+    e.type = (uint8_t)d.getAddressType();
+    e.rssi = (int8_t)d.getRSSI();
+    portENTER_CRITICAL(&mSeenMux);
+    int i = 0;
+    while (i < mSeenN && strcmp(mSeen[i].addr, e.addr)) i++;
+    if (i < mSeenN) {
+      mSeen[i].rssi = e.rssi;
+      if (named) memcpy(mSeen[i].name, e.name, sizeof e.name);   // el nombre llega en la respuesta al escaneo
+    } else if (mSeenN < 4) {
+      mSeen[mSeenN] = e;
+      mSeenN = mSeenN + 1;
+    }
+    portEXIT_CRITICAL(&mSeenMux);
+  }
+};
+static MScanCB mScanCb;
+
+// Antes de buscar o conectar: si queda muy poca RAM se avisa en vez de arriesgarse a caer
+static bool mBleRamOk(const char* what) {
+  size_t fr = ESP.getFreeHeap(), big = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+  if (fr >= 24000 && big >= 8000) return true;
+  mSetMsgLong(MC_RED, "Poca RAM para %s (%uK libre): reinicia el maestro", what, (unsigned)(fr / 1024));
+  return false;
+}
+
 static void mBleScan() {
   if (!bleStackUp) {
     mSetMsg(MC_RED, "El Bluetooth no arranco (modo seguro): reinicia la placa");
     return;
   }
   mFound.clear();
+  if (!mBleRamOk("buscar")) return;
+  if (!mWantUuid) mWantUuid = new BLEUUID(SERVICE_UUID);
+  portENTER_CRITICAL(&mSeenMux);
+  mSeenN = 0;
+  portEXIT_CRITICAL(&mSeenMux);
   BLEScan* sc = BLEDevice::getScan();
-  sc->setActiveScan(true);
-  sc->setInterval(100);
-  sc->setWindow(99);
+  sc->setAdvertisedDeviceCallbacks(&mScanCb, true);   // true: la libreria no guarda los resultados
+  sc->setActiveScan(true);   // pide la respuesta al escaneo (ahi va el nombre)
+  sc->setInterval(160);      // cada 100 ms...
+  sc->setWindow(80);         // ...escucha 50 ms
   mWorkAlive("buscando por Bluetooth");
-  BLEScanResults* r = sc->start(4, false);
-  if (r) {
-    BLEUUID want(SERVICE_UUID);
-    for (int i = 0; i < r->getCount() && mFound.size() < 8; i++) {
-      BLEAdvertisedDevice d = r->getDevice(i);
-      bool ours = (d.haveServiceUUID() && d.isAdvertisingService(want)) || d.getName().startsWith("X-RTbox");
-      if (!ours) continue;
-      MFound f;
-      f.name = d.getName().length() ? d.getName() : d.getAddress().toString();
-      f.addr = d.getAddress().toString();
-      f.type = d.getAddressType();
-      f.rssi = d.getRSSI();
-      mFound.push_back(f);
-    }
-  }
+  sc->start(4, false);
   sc->clearResults();
+  MSeen got[4];
+  int n;
+  portENTER_CRITICAL(&mSeenMux);
+  n = mSeenN;
+  memcpy(got, mSeen, sizeof got);
+  portEXIT_CRITICAL(&mSeenMux);
+  for (int i = 0; i < n; i++) {
+    MFound f;
+    f.name = got[i].name;
+    f.addr = got[i].addr;
+    f.type = got[i].type;
+    f.rssi = got[i].rssi;
+    mFound.push_back(f);
+  }
+  Serial.printf("[X-RTbox] Busqueda Bluetooth: %d X-RTbox (RAM libre %u)\n", n, (unsigned)ESP.getFreeHeap());
 }
 
 // ---- envio al esclavo elegido ----
@@ -631,7 +698,9 @@ static bool mConnected() {
   return masterCableOn.load() && mLastRx && millis() - mLastRx < 5000;
 }
 
+static void vmRelease();
 static void mOpenTarget() {
+  if (mTarget != MT_LOCAL) vmRelease();   // como mando no ejecuta programas: su RAM al Bluetooth
   mCableClose();
   if (mTarget != MT_BLE) mBleDisconnect();
   mSlaveSt[0] = 0;
@@ -646,11 +715,11 @@ static void mOpenTarget() {
 // =====================================================================
 //  Interfaz (vertical 240x320)
 // =====================================================================
-enum { SCR_HOME = 0, SCR_TARGET, SCR_CONSOLE, SCR_MENU, SCR_CAL, SCR_SOURCE, SCR_PICK };
+enum { SCR_HOME = 0, SCR_TARGET, SCR_CONSOLE, SCR_MENU, SCR_CAL, SCR_SOURCE, SCR_PICK, SCR_MEDIA };
 enum {
   ACT_NONE = 0, ACT_UP, ACT_DOWN, ACT_TARGET, ACT_LOAD, ACT_STOP, ACT_MENU, ACT_BACK, ACT_SCAN, ACT_CLEAR,
   ACT_PHOTO, ACT_VIDEO, ACT_RESCAN, ACT_CAL, ACT_FLIP, ACT_INVERT, ACT_RUN, ACT_CONSOLE,
-  ACT_SRC_MEM, ACT_SRC_SD, ACT_PICK_LOAD,
+  ACT_SRC_MEM, ACT_SRC_SD, ACT_PICK_LOAD, ACT_MED_MEM, ACT_MED_SD,
   ACT_ROW0 = 100,   // fila de una lista (ACT_ROW0 + i)
   ACT_TGT_CABLE = 200, ACT_TGT_LOCAL, ACT_TGT_BLE0
 };
@@ -827,6 +896,23 @@ static void mSourceButton(int y, const char* l1, const char* l2, const char* fre
   uiTxt(16, y + 62, 1, MC_GRAY, sub);
 }
 
+// VER FOTO / VER VIDEO con tarjeta: de la memoria interna o de la SD
+static bool mMediaVideo = false;
+static bool mMediaHave[2] = {false, false};
+static void mMediaButton(int y, const char* l1, const char* l2, int loc) {
+  bool have = mMediaHave[loc], none = loc == 1 && !sdMounted.load();
+  const char* right = none ? "NO HAY" : have ? (mMediaVideo ? "1 VIDEO" : "1 FOTO") : "VACIA";
+  uiBtn(4, y, LCD_W - 8, 84, "", loc ? ACT_MED_SD : ACT_MED_MEM);
+  uiTxt(16, y + 14, 2, MC_NEON, l1);
+  uiTxt(16, y + 36, 2, MC_NEON, l2);
+  uiTxt(LCD_W - 16 - uiTextW(right, 2), y + 14, 2, have ? MC_GREEN : MC_GRAY, right);
+  const char* sub = none ? "Pon una microSD y MENU > RELEER"
+                  : have ? (mMediaVideo ? "Toca para reproducirlo" : "Toca para verla")
+                         : "Mandala desde la app (ALMACEN)";
+  if (loc == mediaLoc && have) sub = mMediaVideo ? "Toca para reproducirlo (el elegido)" : "Toca para verla (la elegida)";
+  uiTxt(16, y + 62, 1, MC_GRAY, sub);
+}
+
 static void mBuild() {
   mElN = 0;
   char b[48];
@@ -921,6 +1007,14 @@ static void mBuild() {
       }
       mSourceButton(132, "TARJETA", "SD", fr, sub, ACT_SRC_SD);
       uiTxt(6, 228, 1, MC_GRAY, "Elige de donde y luego el programa");
+      uiBtn(4, 278, LCD_W - 8, 38, "VOLVER", ACT_BACK);
+      break;
+    }
+    case SCR_MEDIA: {
+      uiTitle(mMediaVideo ? "VER VIDEO DE" : "VER FOTO DE");
+      mMediaButton(36, "MEMORIA", "INTERNA", 0);
+      mMediaButton(132, "TARJETA", "SD", 1);
+      uiTxt(6, 228, 1, MC_GRAY, "Donde se guarda lo elige la app");
       uiBtn(4, 278, LCD_W - 8, 38, "VOLVER", ACT_BACK);
       break;
     }
@@ -1226,8 +1320,12 @@ static void mAction(int act) {
       break;
     case ACT_RUN:
       if (mTarget == MT_LOCAL) {
-        cmdRun.store(true);
-        interp.requestStop();
+        if (vmStart(VM_NO_STORED)) {
+          cmdRun.store(true);
+          interp.requestStop();
+        } else {
+          mSetMsg(MC_RED, "No hay memoria para ejecutar el programa");
+        }
       } else {
         mPost(MJ_CMD, 'R');
       }
@@ -1271,27 +1369,36 @@ static void mAction(int act) {
       mScr = SCR_HOME;
       break;
     case ACT_PHOTO:
-      if (!MFS.exists(IMG_PATH)) {
-        mSetMsg(MC_AMBER, "No hay foto: mandala desde la app (ALMACEN)");
-        mScr = SCR_HOME;
+    case ACT_VIDEO:
+      mMediaVideo = act == ACT_VIDEO;
+      if (sdMounted.load()) {   // con tarjeta: se elige de donde
+        mAlive("mirando la memoria y la SD");
+        mMediaHave[0] = mediaHave(0, mMediaVideo);
+        mMediaHave[1] = mediaHave(1, mMediaVideo);
+        mScr = SCR_MEDIA;
         break;
       }
+      act = ACT_MED_MEM;   // sin tarjeta: la de la memoria interna
+      [[fallthrough]];
+    case ACT_MED_MEM:
+    case ACT_MED_SD: {
+      int loc = act == ACT_MED_SD ? 1 : 0;
+      mScr = SCR_HOME;
+      if (!mediaHave(loc, mMediaVideo)) {
+        if (loc == 1 && !sdMounted.load()) mSetMsg(MC_AMBER, "No hay tarjeta SD");
+        else if (mMediaVideo) mSetMsg(MC_AMBER, "No hay video en %s: mandalo desde la app (ALMACEN)", loc ? "la SD" : "la memoria");
+        else mSetMsg(MC_AMBER, "No hay foto en %s: mandala desde la app (ALMACEN)", loc ? "la SD" : "la memoria");
+        break;
+      }
+      mAlive("cambiando de foto o video");
+      mediaSelect(loc);
       lcdShowMedia.store(true);
+      if (mMediaVideo) lcdWantVideo.store(true);
       lcdRedraw.store(true);
       lcdWake();
       mScr = SCR_HOME;
       return;
-    case ACT_VIDEO:
-      if (!MFS.exists(VID_PATH)) {
-        mSetMsg(MC_AMBER, "No hay video: mandalo desde la app (ALMACEN)");
-        mScr = SCR_HOME;
-        break;
-      }
-      lcdShowMedia.store(true);
-      lcdWantVideo.store(true);
-      lcdWake();
-      mScr = SCR_HOME;
-      return;
+    }
     case ACT_RESCAN:
       if (mWorking.load()) {
         mSetMsg(MC_AMBER, "Espera: el maestro esta %s", (const char*)mWorkDoing);
@@ -1350,7 +1457,8 @@ static void mAction(int act) {
 // =====================================================================
 static void masterSetup(bool withSd) {
   if (!uiMtx) uiMtx = xSemaphoreCreateMutex();   // sin pantalla (modo seguro) no se creo antes
-  mNoteQ = xQueueCreate(16, sizeof(MNote));
+  mNoteQ = xQueueCreate(8, sizeof(MNote));
+  mRemoteQ = xQueueCreate(4, sizeof(MRemote));
   mJobQ = xQueueCreate(1, sizeof(MJob));
   xTaskCreatePinnedToCore(mWorkerTask, "xrtbox_link", 8192, nullptr, 1, nullptr, 0);
   mLoadSettings();
@@ -1405,6 +1513,157 @@ static void mGoHome() {
   mBuild();
 }
 
+// =====================================================================
+//  Mando desde el movil (app: MAESTRO / ESCLAVO > CONTROLAR EL MAESTRO)
+//  Las ordenes X llegan por la tarea de comunicacion; las hace la tarea del maestro, como si se tocara
+//  la pantalla (mismas comprobaciones y mismos avisos), y contesta con mensajes x.
+// =====================================================================
+enum { ACT_R_STATUS = 240, ACT_R_LIST, ACT_R_CONSOLE };
+
+static void mRemotePost(uint8_t act, int src = -1, const char* name = nullptr) {
+  if (!mRemoteQ) {
+    sendCtl('!', "El maestro aun esta arrancando");
+    return;
+  }
+  MRemote r;
+  memset(&r, 0, sizeof r);
+  r.act = act;
+  r.src = (int8_t)src;
+  if (name) snprintf(r.name, sizeof r.name, "%s", name);
+  if (xQueueSend(mRemoteQ, &r, 0) != pdTRUE) sendCtl('!', "El maestro esta ocupado: repite en un momento");
+}
+
+// ordenes del movil (tarea de comunicacion)
+static void mRemoteCmd(const std::string& s) {
+  switch (s[0]) {
+    case 's': mRemotePost(ACT_R_STATUS); break;
+    case 't': mRemotePost(s.size() > 1 && s[1] == '1' ? ACT_TGT_CABLE : ACT_TGT_LOCAL); break;
+    case 'b': mRemotePost(ACT_SCAN); break;
+    case 'u': {
+      int i = atoi(s.c_str() + 1);
+      if (i >= 0 && i < 4) mRemotePost((uint8_t)(ACT_TGT_BLE0 + i));
+      break;
+    }
+    case 'm': mRemotePost(ACT_R_LIST, s.size() > 1 && s[1] == '1' ? SRC_SD : SRC_MEM); break;
+    case 'g': {
+      size_t bar = s.find('|');
+      if (bar == std::string::npos || bar + 1 >= s.size()) return;
+      mRemotePost(ACT_PICK_LOAD, s[1] == '1' ? SRC_SD : SRC_MEM, s.c_str() + bar + 1);
+      break;
+    }
+    case 'x': mRemotePost(ACT_STOP); break;
+    case 'y': mRemotePost(ACT_RUN); break;
+    case 'o': mRemotePost(ACT_R_CONSOLE); break;
+  }
+}
+
+static void mClean(char* t) {   // los textos van entre '|'
+  for (; *t; t++)
+    if (*t == '|' || (unsigned char)*t < 32) *t = ' ';
+}
+
+// estado para el movil: xs<destino>|<nombre>|<estado>|<conectado>|<ocupado en>|<consola>|<sd>|<encontrados>|<aviso>
+// y xf<i>|<nombre>|<direccion>|<rssi> por cada X-RTbox de la ultima busqueda Bluetooth
+static void mRemoteStatus() {
+  char tn[40], st[48], msg[sizeof mMsg], busy[40];
+  mTargetName(tn, sizeof tn);
+  uint16_t col;
+  mStateLine(st, sizeof st, col);
+  uint32_t t, dur;
+  portENTER_CRITICAL(&mMsgMux);
+  memcpy(msg, mMsg, sizeof msg);
+  t = mMsgT;
+  dur = mMsgDur;
+  portEXIT_CRITICAL(&mMsgMux);
+  if (!t || millis() - t > dur) msg[0] = 0;
+  snprintf(busy, sizeof busy, "%s", mWorking.load() ? (const char*)mWorkDoing : "");
+  mClean(tn);
+  mClean(st);
+  mClean(msg);
+  mClean(busy);
+  int n = mWorking.load() ? 0 : (int)mFound.size();
+  if (n > 4) n = 4;
+  sendCtl('x', "s%d|%s|%s|%d|%s|%u|%d|%d|%s", mTarget, tn, st, mConnected() ? 1 : 0, busy, (unsigned)mConSeq.load(),
+          sdMounted.load() ? 1 : 0, n, msg);
+  for (int i = 0; i < n; i++) {
+    char nm[24];
+    snprintf(nm, sizeof nm, "%s", mFound[i].name.c_str());
+    mClean(nm);
+    sendCtl('x', "f%d|%s|%s|%d", i, nm, mFound[i].addr.c_str(), mFound[i].rssi);
+  }
+}
+
+// programas de un sitio: xm<sitio>|<cuantos>|<KB libres>|<KB en total>, y xq<nombre>|<bytes> de cada uno
+static void mRemoteList(int src) {
+  std::vector<std::string> v;
+  mScanSrc(src, v);
+  if (v.size() > 60) v.resize(60);
+  uint64_t tot = 0, used = 0;
+  if (src == SRC_SD && sdMounted.load()) {
+    tot = SD.totalBytes();
+    used = SD.usedBytes();
+  } else if (src == SRC_MEM) {
+    tot = LittleFS.totalBytes();
+    used = LittleFS.usedBytes();
+  }
+  if (used > tot) used = tot;
+  sendCtl('x', "m%d|%u|%u|%u", src, (unsigned)v.size(), (unsigned)((tot - used) / 1024), (unsigned)(tot / 1024));
+  for (auto& p : v) {
+    mAlive("mandando la lista al movil");
+    File f = mSrcFs(src).open(p.c_str(), FILE_READ);
+    unsigned sz = f ? (unsigned)f.size() : 0;
+    if (f) f.close();
+    sendCtl('x', "q%s|%u", mBaseName(p).c_str(), sz);
+    vTaskDelay(pdMS_TO_TICKS(8));   // que quepan en la cola de mensajes
+  }
+}
+
+// consola (lo que escribe el esclavo): las ultimas lineas, xo<linea> ... y xO<contador>
+static void mRemoteConsole() {
+  static char lines[12][CON_COLS + 1];
+  int n;
+  portENTER_CRITICAL(&mConMux);
+  n = mConN < 12 ? mConN : 12;
+  for (int i = 0; i < n; i++) {
+    int k = (mConHead + CON_LINES - n + i) % CON_LINES;
+    memcpy(lines[i], mCon[k], CON_COLS + 1);
+  }
+  portEXIT_CRITICAL(&mConMux);
+  for (int i = 0; i < n; i++) {
+    sendCtl('x', "o%s", lines[i]);
+    vTaskDelay(pdMS_TO_TICKS(4));
+  }
+  sendCtl('x', "O%u", (unsigned)mConSeq.load());
+}
+
+static void mRemoteDo(const MRemote& r) {
+  switch (r.act) {
+    case ACT_R_STATUS: mRemoteStatus(); return;
+    case ACT_R_LIST: mRemoteList(r.src); return;
+    case ACT_R_CONSOLE: mRemoteConsole(); return;
+    case ACT_PICK_LOAD: {   // cargar un programa por su nombre
+      std::vector<std::string> v;
+      mScanSrc(r.src, v);
+      for (auto& p : v) {
+        if (mBaseName(p) != r.name) continue;
+        if (mPost(MJ_LOAD, (char)r.src, p.c_str())) {
+          mSrc = r.src;
+          mScr = SCR_HOME;
+        }
+        mUiNeed.store(true);
+        return;
+      }
+      mSetMsg(MC_RED, "No esta %s en %s", r.name, r.src == SRC_SD ? "la SD" : "la memoria");
+      mUiNeed.store(true);
+      return;
+    }
+    default:
+      mAction(r.act);
+      mUiNeed.store(true);
+      return;
+  }
+}
+
 static void masterTask(void*) {
   if (bootSafeLevel) mSetMsgLong(MC_AMBER, "MODO SEGURO: la placa se reinicio sola al arrancar. Reiniciala para salir.");
   else {
@@ -1429,6 +1688,8 @@ static void masterTask(void*) {
     if (!mWorking.load()) mCablePoll();
     MNote nt;
     while (mNoteQ && xQueueReceive(mNoteQ, &nt, 0) == pdTRUE) mSlaveMsg(nt.d, nt.n);
+    MRemote rm;   // ordenes del movil
+    while (mRemoteQ && xQueueReceive(mRemoteQ, &rm, 0) == pdTRUE) mRemoteDo(rm);
     uint32_t now = millis();
     if (mTarget == MT_CABLE && !mWorking.load() && now - lastPing > 1500) {   // mantiene vivo el enlace (el esclavo contesta)
       lastPing = now;

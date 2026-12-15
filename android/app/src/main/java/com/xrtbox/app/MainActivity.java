@@ -658,7 +658,12 @@ public class MainActivity extends Activity implements EspLink.Listener {
                     t = "En la placa: el logo" + (st.videoFrames > 0 ? " · hay un vídeo guardado" : "");
                     break;
             }
-            t += String.format(Locale.US, "\nEspacio para vídeo: %.1f MB", st.freeForVideo / 1048576.0);
+            if (st.sd)
+                t += "\nMemoria interna: " + (st.imageAt(0) ? "foto" : "sin foto") + ", " + (st.videoAt(0) ? "vídeo" : "sin vídeo")
+                        + " · " + sizeText(st.freeAt(0)) + " libres"
+                        + "\nTarjeta SD: " + (st.imageAt(1) ? "foto" : "sin foto") + ", " + (st.videoAt(1) ? "vídeo" : "sin vídeo")
+                        + " · " + sizeText(st.freeAt(1)) + " libres";
+            else t += String.format(Locale.US, "\nEspacio para vídeo: %.1f MB", st.freeForVideo / 1048576.0);
         }
         screenStatusText.setText(t);
     }
@@ -2028,7 +2033,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
         } catch (IOException e) {
             // la miniatura no es imprescindible
         }
-        if (!ble.sendImage(out, W, H)) toast("Espera a que termine lo que está haciendo el ESP32");
+        if (!ble.sendImage(out, W, H, mediaDest)) toast("Espera a que termine lo que está haciendo el ESP32");
     }
 
     @Override
@@ -2042,6 +2047,52 @@ public class MainActivity extends Activity implements EspLink.Listener {
     }
 
     // ---------------- Foto y video en la pantalla de la placa (ALMACEN) ----------------
+    /** Donde se guarda en la placa lo que se va a mandar: 0 memoria interna, 1 tarjeta SD, -1 lo de siempre. */
+    private int mediaDest = -1;
+    private static final String[] PLACE = {"la memoria interna", "la tarjeta SD"};
+
+    static String sizeText(long bytes) {
+        if (bytes >= 1048576L) return String.format(Locale.US, "%.1f MB", bytes / 1048576.0);
+        return Math.max(0, bytes / 1024) + " KB";
+    }
+
+    /** ESP32-32E con tarjeta: antes de elegir la foto o el vídeo, dónde se guarda. */
+    private void chooseMediaDest(final boolean video, final Runnable then) {
+        final EspLink.ScreenStatus st = ble.getScreenStatus();
+        if (st == null || !st.sd) {
+            mediaDest = -1;
+            then.run();
+            return;
+        }
+        String what = video ? "el vídeo" : "la foto";
+        String[] opts = {
+                "Memoria interna · " + sizeText(st.freeAt(0)) + " libres" + ((video ? st.videoAt(0) : st.imageAt(0)) ? " (sustituye " + what + " que hay)" : ""),
+                "Tarjeta SD · " + sizeText(st.freeAt(1)) + " libres" + ((video ? st.videoAt(1) : st.imageAt(1)) ? " (sustituye " + what + " que hay)" : "")};
+        dialog().setTitle("¿Dónde guardo " + what + " en la placa?")
+                .setItems(opts, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        mediaDest = which;
+                        then.run();
+                    }
+                })
+                .setNegativeButton("CANCELAR", null)
+                .show();
+    }
+
+    private final Runnable pickImageRun = new Runnable() {
+        @Override
+        public void run() {
+            pickImage();
+        }
+    };
+    private final Runnable pickVideoRun = new Runnable() {
+        @Override
+        public void run() {
+            pickVideo();
+        }
+    };
+
     private void imageOptions() {
         if (!linkAllows(USE_MEDIA)) return;
         if (!ble.hasScreen()) {
@@ -2049,7 +2100,40 @@ public class MainActivity extends Activity implements EspLink.Listener {
             return;
         }
         final EspLink.ScreenStatus st = ble.getScreenStatus();
+        if (st != null && st.sd) {   // ESP32-32E con tarjeta: una foto en cada sitio
+            if (!st.imageAt(0) && !st.imageAt(1)) {
+                chooseMediaDest(false, pickImageRun);
+                return;
+            }
+            final List<String> opts = new ArrayList<>();
+            final List<String> cmds = new ArrayList<>();
+            opts.add("Elegir otra foto de la galería");
+            cmds.add("");
+            for (int w = 0; w < 2; w++) {
+                if (!st.imageAt(w)) continue;
+                opts.add("Ver la foto de " + PLACE[w]);
+                cmds.add("p" + w);
+            }
+            for (int w = 0; w < 2; w++) {
+                if (!st.imageAt(w)) continue;
+                opts.add("Borrar la foto de " + PLACE[w]);
+                cmds.add("m" + w + ",id");
+            }
+            dialog().setTitle("Foto en la placa")
+                    .setItems(opts.toArray(new CharSequence[0]), new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int which) {
+                            String c = cmds.get(which);
+                            if (c.isEmpty()) chooseMediaDest(false, pickImageRun);
+                            else for (String one : c.split(",")) ble.screenCommand(one);
+                        }
+                    })
+                    .setNegativeButton("CANCELAR", null)
+                    .show();
+            return;
+        }
         if (st == null || !st.hasImage) {
+            mediaDest = -1;
             pickImage();
             return;
         }
@@ -2062,8 +2146,10 @@ public class MainActivity extends Activity implements EspLink.Listener {
                     @Override
                     public void onClick(DialogInterface d, int which) {
                         String o = opts.get(which);
-                        if (o.startsWith("Elegir")) pickImage();
-                        else if (o.startsWith("Mostrar")) ble.screenCommand("v0");
+                        if (o.startsWith("Elegir")) {
+                            mediaDest = -1;
+                            pickImage();
+                        } else if (o.startsWith("Mostrar")) ble.screenCommand("v0");
                         else ble.screenCommand("id");
                     }
                 })
@@ -2091,7 +2177,45 @@ public class MainActivity extends Activity implements EspLink.Listener {
             return;
         }
         final EspLink.ScreenStatus st = ble.getScreenStatus();
+        if (st != null && st.sd) {   // ESP32-32E con tarjeta: un vídeo en cada sitio
+            if (!st.videoAt(0) && !st.videoAt(1)) {
+                chooseMediaDest(true, pickVideoRun);
+                return;
+            }
+            final boolean playingNow = "video".equals(st.showing);
+            final List<String> opts = new ArrayList<>();
+            final List<String> cmds = new ArrayList<>();
+            opts.add("Elegir otro vídeo de la galería");
+            cmds.add("");
+            if (playingNow) {
+                opts.add("Parar el vídeo");
+                cmds.add("v0");
+            }
+            for (int w = 0; w < 2; w++) {
+                if (!st.videoAt(w)) continue;
+                opts.add("Reproducir el vídeo de " + PLACE[w]);
+                cmds.add("w" + w);
+            }
+            for (int w = 0; w < 2; w++) {
+                if (!st.videoAt(w)) continue;
+                opts.add("Borrar el vídeo de " + PLACE[w]);
+                cmds.add("m" + w + ",vd");
+            }
+            dialog().setTitle("Vídeo en la placa")
+                    .setItems(opts.toArray(new CharSequence[0]), new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface d, int which) {
+                            String c = cmds.get(which);
+                            if (c.isEmpty()) chooseMediaDest(true, pickVideoRun);
+                            else for (String one : c.split(",")) ble.screenCommand(one);
+                        }
+                    })
+                    .setNegativeButton("CANCELAR", null)
+                    .show();
+            return;
+        }
         if (st == null || st.videoFrames == 0) {
+            mediaDest = -1;
             pickVideo();
             return;
         }
@@ -2101,8 +2225,10 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 .setItems(opts, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
-                        if (which == 0) pickVideo();
-                        else if (which == 1) ble.screenCommand(playing ? "v0" : "v1");
+                        if (which == 0) {
+                            mediaDest = -1;
+                            pickVideo();
+                        } else if (which == 1) ble.screenCommand(playing ? "v0" : "v1");
                         else ble.screenCommand("vd");
                     }
                 })
@@ -2396,8 +2522,11 @@ public class MainActivity extends Activity implements EspLink.Listener {
         final boolean fit = videoFit;
         final int n = (int) Math.max(1, Math.round(Math.min(VIDEO_MAX_MS, dur - start) * fps / 1000.0));
         EspLink.ScreenStatus st = ble.getScreenStatus();
-        long free = st != null && st.freeForVideo > 0 ? st.freeForVideo : 1500000L;
-        final long budget = (long) (Math.min(free, ble.isMaster() ? 12000000L : 1800000L) * 0.95);   // el maestro lo guarda en su SD
+        long free = st != null && st.freeAt(mediaDest) > 0 ? st.freeAt(mediaDest) : 1500000L;
+        // en la tarjeta SD del maestro cabe un vídeo largo; en la memoria interna, como mucho 1,8 MB
+        boolean big = mediaDest == 1 || (mediaDest < 0 && ble.isMaster() && (st == null || st.memFree < 0 || (st.sd && st.loc == 1)));
+        final long budget = (long) (Math.min(free, big ? 12000000L : 1800000L) * 0.95);
+        final int dest = mediaDest;
         final TextView msg = new TextView(this);
         msg.setTextColor(0xFFFFFFFF);
         msg.setTextSize(14);
@@ -2484,7 +2613,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
                             return;
                         }
                         if (data == null) return;
-                        if (!ble.sendVideo(data)) {
+                        if (!ble.sendVideo(data, dest)) {
                             toast("Espera a que termine lo que está haciendo el ESP32");
                             return;
                         }
@@ -2604,9 +2733,195 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 showLibOnArrival = true;
             }
         });
+        // CONTROLAR EL MAESTRO: lo mismo que su pantalla táctil, desde el móvil
+        ctlButton(R.id.ctlLocal, "t0", "El maestro manda a sus propios programas");
+        ctlButton(R.id.ctlCable, "t1", "El maestro manda al esclavo del cable");
+        ctlButton(R.id.ctlScan, "b", "El maestro busca esclavos por Bluetooth (unos 4 s)...");
+        ctlButton(R.id.ctlStop, "x", null);
+        ctlButton(R.id.ctlRun, "y", null);
+        content.findViewById(R.id.ctlMem).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ctlAskPrograms(0);
+            }
+        });
+        content.findViewById(R.id.ctlSd).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ctlAskPrograms(1);
+            }
+        });
         masterLib = null;
         libRequested = false;
+        masterCtl = null;
+        ctlProgs = null;
+        ctlSrc = -1;
+        ctlConSeq = -1;
+        ctlConsoleLines = null;
         refreshMaster();
+    }
+
+    // ---------------- CONTROLAR EL MAESTRO ----------------
+    private EspLink.MasterCtl masterCtl = null;
+    private EspLink.MasterProgs ctlProgs = null;
+    private int ctlSrc = -1;              // programas que se ven: 0 memoria interna, 1 SD
+    private long ctlConSeq = -1;          // consola que ya se tiene
+    private List<String> ctlConsoleLines = null;
+    private boolean ctlPolling = false;
+
+    private boolean ctlUsable() {
+        return screen == SCREEN_MASTER && ble.getLinkState() == EspLink.LINK_READY && ble.isConfigLink() && ble.isMaster();
+    }
+
+    /** Cada 2 s, mientras se ve: el estado del maestro (y la consola si cambió). */
+    private final Runnable ctlPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (!ctlUsable()) {
+                ctlPolling = false;
+                return;
+            }
+            ble.masterCommand("s");
+            content.postDelayed(this, 2000);
+        }
+    };
+
+    private void ctlStartPolling() {
+        if (ctlPolling) return;
+        ctlPolling = true;
+        content.postDelayed(ctlPoll, 300);
+    }
+
+    /** Pide el estado enseguida (después de una orden), sin esperar a la siguiente consulta. */
+    private void ctlSoon() {
+        content.removeCallbacks(ctlPoll);
+        ctlPolling = true;
+        content.postDelayed(ctlPoll, 500);
+    }
+
+    private void ctlButton(int id, final String cmd, final String note) {
+        content.findViewById(id).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!ctlUsable()) {
+                    toast("Enlaza aquí el maestro (BLUETOOTH o USB-C)");
+                    return;
+                }
+                ble.masterCommand(cmd);
+                if (note != null) toast(note);
+                ctlSoon();
+            }
+        });
+    }
+
+    private void ctlAskPrograms(int src) {
+        if (!ctlUsable()) return;
+        if (src == 1 && masterCtl != null && !masterCtl.sd) {
+            toast("El maestro no tiene tarjeta SD");
+            return;
+        }
+        ctlSrc = src;
+        ctlProgs = null;
+        ble.masterCommand("m" + src);
+        refreshCtl();
+    }
+
+    @Override
+    public void onMasterControl(EspLink.MasterCtl c) {
+        masterCtl = c;
+        if (c.conSeq != ctlConSeq) {
+            ctlConSeq = c.conSeq;
+            ble.masterCommand("o");
+        }
+        if (ctlSrc < 0) ctlAskPrograms(c.sd ? 1 : 0);
+        refreshCtl();
+    }
+
+    @Override
+    public void onMasterPrograms(EspLink.MasterProgs p) {
+        if (p.src != ctlSrc) return;
+        ctlProgs = p;
+        refreshCtl();
+    }
+
+    @Override
+    public void onMasterConsole(List<String> lines) {
+        ctlConsoleLines = lines;
+        refreshCtl();
+    }
+
+    private void refreshCtl() {
+        if (screen != SCREEN_MASTER) return;
+        View panel = content.findViewById(R.id.ctlPanel);
+        if (panel == null || panel.getVisibility() != View.VISIBLE) return;
+        EspLink.MasterCtl c = masterCtl;
+        TextView st = content.findViewById(R.id.ctlState);
+        if (c == null) {
+            st.setText("Preguntando al maestro...");
+        } else {
+            StringBuilder b = new StringBuilder("Manda a: ").append(c.targetName);
+            if (c.target != EspLink.MasterCtl.TARGET_LOCAL) b.append(c.connected ? " · conectado" : " · sin conexión");
+            b.append("\n").append(c.state);
+            if (!c.busy.isEmpty()) b.append("\nAhora está ").append(c.busy);
+            if (!c.msg.isEmpty()) b.append("\n» ").append(c.msg);
+            st.setText(b);
+        }
+        // esclavos encontrados por el maestro
+        LinearLayout found = content.findViewById(R.id.ctlFound);
+        found.removeAllViews();
+        if (c != null) {
+            for (int i = 0; i < c.foundNames.size(); i++) {
+                final int k = i;
+                Button btn = new Button(this, null, 0, R.style.SmallButton);
+                btn.setText("🔗 " + c.foundNames.get(i) + "   " + c.foundRssi.get(i) + " dBm");
+                btn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        ble.masterCommand("u" + k);
+                        toast("El maestro se conecta con ese esclavo...");
+                        ctlSoon();
+                    }
+                });
+                found.addView(btn);
+                ViewGroup.LayoutParams lp = btn.getLayoutParams();
+                if (lp instanceof ViewGroup.MarginLayoutParams) ((ViewGroup.MarginLayoutParams) lp).topMargin = dp(6);
+            }
+        }
+        setUsable(content.findViewById(R.id.ctlSd), c == null || c.sd);
+        content.findViewById(R.id.ctlMem).setAlpha(ctlSrc == 0 ? 1f : 0.6f);
+        content.findViewById(R.id.ctlSd).setAlpha(ctlSrc == 1 ? 1f : (c == null || c.sd ? 0.6f : 0.35f));
+        // programas del sitio elegido
+        TextView pi = content.findViewById(R.id.ctlProgsInfo);
+        LinearLayout progs = content.findViewById(R.id.ctlProgs);
+        progs.removeAllViews();
+        final EspLink.MasterProgs g = ctlProgs;
+        String where = ctlSrc == 1 ? "la tarjeta SD" : "la memoria interna";
+        if (ctlSrc < 0) pi.setText("");
+        else if (g == null) pi.setText("Pidiendo los programas de " + where + "...");
+        else {
+            pi.setText(g.count == 0 ? "No hay programas en " + where + ". Pulsa COPIAR MIS PROGRAMAS AL MAESTRO."
+                    : g.count + " en " + where + " · " + sizeText(g.freeKb * 1024L) + " libres");
+            for (int i = 0; i < g.names.size(); i++) {
+                final String name = g.names.get(i);
+                Button btn = new Button(this, null, 0, R.style.SmallButton);
+                btn.setText("▶ " + name + "  (" + sizeText(g.sizes.get(i)) + ")");
+                btn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        ble.masterCommand("g" + g.src + "|" + name);
+                        toast("Cargando " + name + "...");
+                        ctlSoon();
+                    }
+                });
+                progs.addView(btn);
+                ViewGroup.LayoutParams lp = btn.getLayoutParams();
+                if (lp instanceof ViewGroup.MarginLayoutParams) ((ViewGroup.MarginLayoutParams) lp).topMargin = dp(4);
+            }
+        }
+        TextView con = content.findViewById(R.id.ctlConsole);
+        StringBuilder cb = new StringBuilder();
+        if (ctlConsoleLines != null) for (String l : ctlConsoleLines) cb.append(l).append('\n');
+        con.setText(cb.length() == 0 ? "(nada todavía)" : cb.toString().trim());
     }
 
     private boolean libRequested = false;
@@ -2682,6 +2997,17 @@ public class MainActivity extends Activity implements EspLink.Listener {
         boolean master = cfg && ble.isMaster();
         content.findViewById(R.id.btnSlavePins).setVisibility(cfg && ble.knowsRemote() && !master && !ble.isFirmwareOutdated() ? View.VISIBLE : View.GONE);
         content.findViewById(R.id.sdPanel).setVisibility(master ? View.VISIBLE : View.GONE);
+        content.findViewById(R.id.ctlPanel).setVisibility(master && ble.getLinkState() == EspLink.LINK_READY ? View.VISIBLE : View.GONE);
+        if (master && ble.getLinkState() == EspLink.LINK_READY) {
+            ctlStartPolling();
+            refreshCtl();
+        } else if (ble.getLinkState() != EspLink.LINK_READY) {
+            masterCtl = null;
+            ctlProgs = null;
+            ctlSrc = -1;
+            ctlConSeq = -1;
+            ctlConsoleLines = null;
+        }
         TextView sd = content.findViewById(R.id.sdInfo);
         if (master) {
             if (!libRequested) {

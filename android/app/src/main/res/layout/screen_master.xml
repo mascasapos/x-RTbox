@@ -47,7 +47,7 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/bg_panel"
                 android:padding="10dp"
-                android:text="La ESP32-32E de 2,8 pulgadas es el MAESTRO: guarda tus programas (en su tarjeta microSD o, sin tarjeta, en su memoria interna) y, desde su pantalla táctil, los carga en el ESCLAVO por cable o por Bluetooth, sin móvil. Las demás placas (ESP32, S3, C3, C6, Waveshare, Feather) son ESCLAVOS. Aquí se enlazan solo para su configuración; para usar la pantalla (fotos y vídeos) o cargar programas, usa ENLAZAR."
+                android:text="La ESP32-32E de 2,8 pulgadas es el MAESTRO: guarda tus programas (en su tarjeta microSD o, sin tarjeta, en su memoria interna) y, desde su pantalla táctil (sin móvil) o desde aquí con CONTROLAR EL MAESTRO, los carga en el ESCLAVO por cable o por Bluetooth. Las demás placas (ESP32, S3, C3, C6, Waveshare, Feather) son ESCLAVOS. Aquí se enlazan solo para su configuración; para usar la pantalla (fotos y vídeos) o cargar programas, usa ENLAZAR."
                 android:textColor="@color/text_dim"
                 android:textSize="13sp" />
 
@@ -197,6 +197,171 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:text="VER LOS PROGRAMAS DE LA SD" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/ctlPanel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_panel"
+                android:orientation="vertical"
+                android:padding="10dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="CONTROLAR EL MAESTRO"
+                    android:textColor="#FFB026FF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/ctlState"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Preguntando al maestro..."
+                    android:textColor="#FF9DFF8A"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="ESCLAVO AL QUE MANDA"
+                    android:textColor="#FFB9A8D9"
+                    android:textSize="11sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/ctlLocal"
+                        style="@style/SmallButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="ESTE MAESTRO" />
+
+                    <Button
+                        android:id="@+id/ctlCable"
+                        style="@style/SmallButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:text="POR CABLE" />
+
+                    <Button
+                        android:id="@+id/ctlScan"
+                        style="@style/SmallButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:text="BUSCAR BT" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/ctlFound"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="PROGRAMAS DEL MAESTRO (TOCA UNO PARA CARGARLO)"
+                    android:textColor="#FFB9A8D9"
+                    android:textSize="11sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/ctlMem"
+                        style="@style/SmallButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="MEMORIA INTERNA" />
+
+                    <Button
+                        android:id="@+id/ctlSd"
+                        style="@style/SmallButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:text="TARJETA SD" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/ctlProgsInfo"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textColor="#FFB9A8D9"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:id="@+id/ctlProgs"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/ctlStop"
+                        style="@style/SmallButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="■ PARA" />
+
+                    <Button
+                        android:id="@+id/ctlRun"
+                        style="@style/SmallButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:text="▶ EJECUTAR OTRA VEZ" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="CONSOLA (LO QUE ESCRIBE EL ESCLAVO)"
+                    android:textColor="#FFB9A8D9"
+                    android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/ctlConsole"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:background="#FF000000"
+                    android:fontFamily="monospace"
+                    android:minLines="4"
+                    android:padding="6dp"
+                    android:textColor="#FF9DFF8A"
+                    android:textSize="11sp" />
             </LinearLayout>
 
             <TextView

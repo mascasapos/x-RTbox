@@ -119,6 +119,15 @@ public class EspLink {
         /** Lista de programas de la tarjeta SD del maestro (ESP32-32E). */
         void onMasterLibrary(LibraryInfo info);
 
+        /** CONTROLAR EL MAESTRO: su estado (a qué esclavo manda, qué ejecuta, avisos, esclavos encontrados). */
+        void onMasterControl(MasterCtl state);
+
+        /** CONTROLAR EL MAESTRO: programas de su memoria interna o de su SD. */
+        void onMasterPrograms(MasterProgs progs);
+
+        /** CONTROLAR EL MAESTRO: últimas líneas de su consola (lo que escribe el esclavo). */
+        void onMasterConsole(List<String> lines);
+
         /** Fin de "BORRAR FIRMWARE". */
         void onEraseFinished(boolean ok, String message);
 
@@ -127,6 +136,26 @@ public class EspLink {
 
         /** La placa arranco en MODO SEGURO (se reinicio sola al arrancar): explicacion para el usuario. */
         void onBoardSafeMode(String text);
+    }
+
+    /** Estado del maestro para mandarlo desde el móvil (mensaje xs del firmware). */
+    public static final class MasterCtl {
+        public static final int TARGET_LOCAL = 0, TARGET_CABLE = 1, TARGET_BLE = 2;
+        public int target;
+        public String targetName = "", state = "", busy = "", msg = "";
+        public boolean connected, sd;
+        public long conSeq;
+        public int foundCount;
+        public final List<String> foundNames = new ArrayList<>(), foundAddrs = new ArrayList<>();
+        public final List<Integer> foundRssi = new ArrayList<>();
+    }
+
+    /** Programas de un sitio del maestro (mensajes xm/xq). src: 0 memoria interna, 1 tarjeta SD. */
+    public static final class MasterProgs {
+        public int src, count;
+        public long freeKb, totalKb;
+        public final List<String> names = new ArrayList<>();
+        public final List<Long> sizes = new ArrayList<>();
     }
 
     /** Programas en la SD del maestro (mensajes x del firmware). */
@@ -201,6 +230,15 @@ public class EspLink {
         public int realFps10;           // fps reales x10 (video u osciloscopio)
         public long videoBytes;
         public long time;               // cuando llego
+        // ESP32-32E: foto y video en la memoria interna o en la tarjeta SD
+        public boolean sd;              // tiene tarjeta SD
+        public int loc;                 // sitio que se ve: 0 memoria interna, 1 tarjeta SD
+        public long memFree = -1, sdFree;   // bytes para un video nuevo en cada sitio (-1: firmware antiguo)
+        public int have;                // bits: foto memoria, video memoria, foto SD, video SD
+
+        public boolean imageAt(int where) { return (have >> (where * 2) & 1) != 0; }
+        public boolean videoAt(int where) { return (have >> (where * 2 + 1) & 1) != 0; }
+        public long freeAt(int where) { return where == 1 ? sdFree : where == 0 && memFree >= 0 ? memFree : freeForVideo; }
     }
 
     /** Resumen del osciloscopio de la pantalla de la placa (mensaje q del firmware). */
@@ -1744,10 +1782,93 @@ public class EspLink {
         return n;
     }
 
+    /**
+     * Orden para CONTROLAR EL MAESTRO: s estado, t0/t1 destino este maestro/cable, b buscar esclavos Bluetooth,
+     * u&lt;i&gt; elegir el encontrado i, m0/m1 lista de la memoria/SD, g&lt;sitio&gt;|&lt;nombre&gt; cargar, x parar, y otra vez,
+     * o consola.
+     */
+    public void masterCommand(String cmd) {
+        if (isMaster()) enqueue(("X" + cmd).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private MasterCtl ctlBuilding = null;
+    private MasterProgs progsBuilding = null;
+    private List<String> consoleBuilding = new ArrayList<>();
+
+    private void masterControlFrame(String f) {
+        char t = f.charAt(0);
+        String body = f.substring(1);
+        if (t == 's') {
+            String[] p = body.split("\\|", -1);
+            if (p.length < 9) return;
+            MasterCtl c = new MasterCtl();
+            c.target = Integer.parseInt(p[0].trim());
+            c.targetName = p[1];
+            c.state = p[2];
+            c.connected = "1".equals(p[3].trim());
+            c.busy = p[4];
+            c.conSeq = Long.parseLong(p[5].trim());
+            c.sd = "1".equals(p[6].trim());
+            c.foundCount = Integer.parseInt(p[7].trim());
+            StringBuilder m = new StringBuilder(p[8]);
+            for (int i = 9; i < p.length; i++) m.append('|').append(p[i]);
+            c.msg = m.toString().trim();
+            ctlBuilding = c;
+        } else if (t == 'f' && ctlBuilding != null) {
+            String[] p = body.split("\\|", -1);
+            if (p.length < 4) return;
+            ctlBuilding.foundNames.add(p[1]);
+            ctlBuilding.foundAddrs.add(p[2]);
+            ctlBuilding.foundRssi.add(Integer.parseInt(p[3].trim()));
+        } else if (t == 'm') {
+            String[] p = body.split("\\|", -1);
+            if (p.length < 4) return;
+            MasterProgs g = new MasterProgs();
+            g.src = Integer.parseInt(p[0].trim());
+            g.count = Integer.parseInt(p[1].trim());
+            g.freeKb = Long.parseLong(p[2].trim());
+            g.totalKb = Long.parseLong(p[3].trim());
+            progsBuilding = g;
+        } else if (t == 'q' && progsBuilding != null) {
+            int k = body.lastIndexOf('|');
+            progsBuilding.names.add(k >= 0 ? body.substring(0, k) : body);
+            progsBuilding.sizes.add(k >= 0 ? Long.parseLong(body.substring(k + 1).trim()) : 0L);
+        } else if (t == 'o') {
+            if (consoleBuilding == null) consoleBuilding = new ArrayList<>();
+            consoleBuilding.add(body);
+            return;
+        } else if (t == 'O') {
+            List<String> lines = consoleBuilding == null ? new ArrayList<String>() : consoleBuilding;
+            consoleBuilding = new ArrayList<>();
+            for (Listener l : new ArrayList<>(listeners)) l.onMasterConsole(lines);
+            return;
+        } else {
+            return;
+        }
+        if (ctlBuilding != null && ctlBuilding.foundNames.size() >= ctlBuilding.foundCount) {
+            MasterCtl done = ctlBuilding;
+            ctlBuilding = null;
+            for (Listener l : new ArrayList<>(listeners)) l.onMasterControl(done);
+        }
+        if (progsBuilding != null && progsBuilding.names.size() >= progsBuilding.count) {
+            MasterProgs done = progsBuilding;
+            progsBuilding = null;
+            for (Listener l : new ArrayList<>(listeners)) l.onMasterPrograms(done);
+        }
+    }
+
     private LibraryInfo libBuilding = null;
 
     private void libraryFrame(String f) {
         if (f.isEmpty()) return;
+        if ("sfmqoO".indexOf(f.charAt(0)) >= 0) {   // CONTROLAR EL MAESTRO
+            try {
+                masterControlFrame(f);
+            } catch (RuntimeException e) {
+                // mensaje roto: se ignora
+            }
+            return;
+        }
         try {
             if (f.charAt(0) == 'l') {
                 String[] p = f.substring(1).split("\\|", -1);
@@ -1785,10 +1906,15 @@ public class EspLink {
 
     /** Envia una imagen RGB565 (2 bytes por pixel, primero el byte alto) a la pantalla de la placa. */
     public boolean sendImage(byte[] rgb565, int w, int h) {
+        return sendImage(rgb565, w, h, -1);
+    }
+
+    /** dest: 0 memoria interna, 1 tarjeta SD (ESP32-32E); -1 donde este lo que se ve. */
+    public boolean sendImage(byte[] rgb565, int w, int h, int dest) {
         if (link != LINK_READY || sending || imageSending || videoSending || flashing) return false;
         CRC32 crc = new CRC32();
         crc.update(rgb565);
-        queue.add(("G" + rgb565.length + "|" + Long.toHexString(crc.getValue()) + "|" + w + "|" + h).getBytes(StandardCharsets.UTF_8));
+        queue.add(("G" + rgb565.length + "|" + Long.toHexString(crc.getValue()) + "|" + w + "|" + h + (dest >= 0 ? "|" + dest : "")).getBytes(StandardCharsets.UTF_8));
         int chunk = bulkChunk();
         int frames = 1;
         for (int off = 0; off < rgb565.length; off += chunk) {
@@ -1862,10 +1988,15 @@ public class EspLink {
 
     /** Envia un video (fichero XRV1 con los fotogramas en JPEG) a la pantalla de la placa. */
     public boolean sendVideo(byte[] xrv) {
+        return sendVideo(xrv, -1);
+    }
+
+    /** dest: 0 memoria interna, 1 tarjeta SD (ESP32-32E); -1 donde este lo que se ve. */
+    public boolean sendVideo(byte[] xrv, int dest) {
         if (link != LINK_READY || sending || imageSending || videoSending || flashing) return false;
         CRC32 crc = new CRC32();
         crc.update(xrv);
-        queue.add(("V" + xrv.length + "|" + Long.toHexString(crc.getValue())).getBytes(StandardCharsets.UTF_8));
+        queue.add(("V" + xrv.length + "|" + Long.toHexString(crc.getValue()) + (dest >= 0 ? "|" + dest : "")).getBytes(StandardCharsets.UTF_8));
         int chunk = bulkChunk();
         int frames = 1;
         for (int off = 0; off < xrv.length; off += chunk) {
@@ -1925,6 +2056,15 @@ public class EspLink {
             s.freeForVideo = Long.parseLong(p[5].trim());
             s.realFps10 = Integer.parseInt(p[6].trim());
             s.videoBytes = p.length > 7 ? Long.parseLong(p[7].trim()) : 0;
+            if (p.length > 12) {
+                s.sd = "1".equals(p[8].trim());
+                s.loc = Integer.parseInt(p[9].trim());
+                s.memFree = Long.parseLong(p[10].trim());
+                s.sdFree = Long.parseLong(p[11].trim());
+                s.have = Integer.parseInt(p[12].trim());
+            } else {
+                s.have = (s.hasImage ? 1 : 0) | (s.videoFrames > 0 ? 2 : 0);
+            }
             s.time = System.currentTimeMillis();
             screenStatus = s;
         } catch (RuntimeException e) {
