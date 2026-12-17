@@ -11,6 +11,7 @@ on:
       - '.github/workflows/iachibi.yml'
       - 'lana/**'
       - '.github/workflows/lana.yml'
+      - '.github/workflows/lana-windows.yml'
 
 jobs:
   qemu:

@@ -1,0 +1,154 @@
+# L.A.N.A para Windows 10 y 11: compila, la prueba en un Windows de verdad (DPAPI, voces de Windows, sherpa-onnx,
+# voz a texto, registro de voz en la ventana), saca capturas y la publica:
+#   https://github.com/<usuario>/<repositorio>/releases/download/lana-windows/LANA-Windows.zip
+#   https://github.com/<usuario>/<repositorio>/releases/download/lana-windows/LANA-Windows.msi
+#   https://github.com/<usuario>/<repositorio>/releases/download/lana-windows/voz-a-texto-canary.zip  (lo descarga la app)
+name: Compilar L.A.N.A para Windows
+
+on:
+  push:
+    paths:
+      - 'lana/windows/**'
+      - 'lana/android/app/src/main/java/com/lana/asistente/**'
+      - 'lana/android/app/src/main/java/com/k2fsa/**'
+      - '.github/workflows/lana-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  SHERPA: '1.13.8'
+  VERSION: '1.0.0'
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Java 21 (con jpackage)
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Descargar sherpa-onnx para Windows, el oído neuronal y la voz a texto
+        shell: bash
+        run: |
+          set -e
+          mkdir -p build/descargas build/dist
+          cd build/descargas
+          baja() { curl -fsSL --retry 5 --retry-delay 5 -o "$1" "$2"; }
+          baja jni.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$SHERPA/sherpa-onnx-v$SHERPA-win-x64-jni.tar.bz2"
+          7z x -y jni.tar.bz2 > /dev/null && 7z x -y jni.tar > /dev/null
+          cp sherpa-onnx-v$SHERPA-win-x64-jni/lib/*.dll ../dist/
+          baja ../dist/voz-campplus.onnx "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
+          baja canary.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8.tar.bz2"
+          7z x -y canary.tar.bz2 > /dev/null && 7z x -y canary.tar > /dev/null
+          cd sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8
+          7z a -tzip -mx=5 ../../voz-a-texto-canary.zip encoder.int8.onnx decoder.int8.onnx tokens.txt test_wavs/en.wav > /dev/null
+          ls -la ../../dist ../../voz-a-texto-canary.zip
+
+      - name: Compilar (núcleo de L.A.N.A + Windows)
+        shell: pwsh
+        run: |
+          $S = "lana/android/app/src/main/java"
+          $f = @()
+          $f += Get-ChildItem lana/windows/src -Recurse -Filter *.java | ForEach-Object { $_.FullName }
+          $f += Get-ChildItem "$S/com/k2fsa/sherpa/onnx" -Filter *.java | ForEach-Object { $_.FullName }
+          $f += "Json","Claude","Agente","Correo","Huella","VozNeuronal","Ordenes","Archivo","Local","Nube" | ForEach-Object { (Resolve-Path "$S/com/lana/asistente/$_.java").Path }
+          $f | ForEach-Object { $_ -replace '\\','/' } | Set-Content -Encoding ascii build/fuentes.txt
+          javac -nowarn -encoding UTF-8 --release 17 -d build/clases "@build/fuentes.txt"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          jar --create --file build/dist/lana.jar --main-class com.lana.pc.Lana -C build/clases .
+          java -cp build/clases com.lana.pc.Lana --icono build/lana.ico
+          Get-ChildItem build/dist, build/lana.ico
+
+      - name: Empaquetar LANA.exe (con su Java dentro)
+        shell: pwsh
+        run: |
+          jpackage --type app-image --dest build/salida --name LANA --input build/dist --main-jar lana.jar --main-class com.lana.pc.Lana `
+            --icon build/lana.ico --app-version $env:VERSION --vendor "L.A.N.A" --description "L.A.N.A, tu asistente" `
+            --add-modules "java.base,java.desktop,jdk.localedata,jdk.crypto.ec,jdk.charsets" `
+            --jlink-options "--strip-debug --no-man-pages --no-header-files --include-locales=es,en" `
+            --java-options "-Dfile.encoding=UTF-8" --java-options "-Xmx1g"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item lana/windows/LEEME.txt build/salida/LANA/LEEME.txt
+          Get-ChildItem build/salida/LANA
+          "{0:N0} MB" -f ((Get-ChildItem build/salida/LANA -Recurse | Measure-Object Length -Sum).Sum / 1MB)
+
+      - name: Voces de prueba (voces de Windows)
+        shell: pwsh
+        run: ./lana/windows/herramientas/voces.ps1 -salida build/voces
+
+      - name: Probar L.A.N.A en este Windows
+        shell: pwsh
+        run: |
+          $d = (Resolve-Path build).Path
+          New-Item -ItemType Directory -Force "$d/capturas" | Out-Null
+          $p = Start-Process -FilePath "$d/salida/LANA/LANA.exe" -PassThru `
+            -ArgumentList @('--autoprueba', "$d\informe.txt", "$d\voces", "$env:RUNNER_TEMP\lana-prueba", "$d\capturas", "$d\voz-a-texto-canary.zip")
+          $null = $p.Handle
+          if (-not $p.WaitForExit(1200000)) { $p.Kill(); Write-Output "La prueba no termina" }
+          if (Test-Path "$d/informe.txt") { Get-Content "$d/informe.txt" -Encoding utf8 } else { Write-Output "Sin informe" }
+          Write-Output ("Salida: " + $p.ExitCode)
+          if ($p.ExitCode -ne 0) { exit 1 }
+
+      - name: Capturas
+        if: always()
+        shell: pwsh
+        run: |
+          $d = (Resolve-Path build).Path
+          if (-not (Test-Path "$d/salida/LANA/LANA.exe")) { exit 0 }
+          $p = Start-Process -FilePath "$d/salida/LANA/LANA.exe" -ArgumentList @('--captura', "$d\capturas") -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(300000)) { $p.Kill() }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Output ("Pantalla: " + $b.Width + "x" + $b.Height)
+          Get-ChildItem "$d/capturas"
+
+      - name: Instalador MSI (WiX)
+        id: msi
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          jpackage --type msi --app-image build/salida/LANA --dest build/msi --name LANA --app-version $env:VERSION --vendor "L.A.N.A" `
+            --description "L.A.N.A, tu asistente" --win-menu --win-menu-group "L.A.N.A" --win-shortcut --win-per-user-install `
+            --win-upgrade-uuid "5b0c2d7e-6f1a-4e3b-9a2d-7c41a0e5b1f3"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Move-Item build/msi/*.msi build/LANA-Windows.msi
+          Get-ChildItem build/LANA-Windows.msi
+
+      - name: Comprimir
+        shell: bash
+        run: |
+          cd build/salida && 7z a -tzip -mx=7 ../LANA-Windows.zip LANA > /dev/null
+          ls -la ../LANA-Windows.zip
+
+      - name: Publicar capturas
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls build/capturas/*.png > /dev/null 2>&1 || exit 0
+          cp build/informe.txt build/capturas/ 2>/dev/null || true
+          gh release delete lana-windows-capturas --yes --cleanup-tag || true
+          gh release create lana-windows-capturas build/capturas/* --target "${{ github.sha }}" --prerelease --latest=false \
+            --title "L.A.N.A para Windows: capturas" --notes "Capturas y prueba en Windows de ${{ github.sha }} (rama ${{ github.ref_name }})."
+
+      - name: Publicar L.A.N.A para Windows
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          F="build/LANA-Windows.zip build/voz-a-texto-canary.zip"
+          [ -f build/LANA-Windows.msi ] && F="$F build/LANA-Windows.msi"
+          gh release delete lana-windows --yes --cleanup-tag || true
+          gh release create lana-windows $F --target "${{ github.sha }}" --latest=false \
+            --title "L.A.N.A para Windows 10 y 11" \
+            --notes "Descarga: https://github.com/${{ github.repository }}/releases/download/lana-windows/LANA-Windows.zip (descomprime y abre LANA.exe). Instalador: LANA-Windows.msi. El modelo de voz a texto lo descarga la propia app."
