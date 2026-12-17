@@ -197,18 +197,24 @@
         <TextView
             android:id="@+id/btnVoz"
             style="@style/Boton"
-            android:layout_width="64dp"
+            android:layout_width="76dp"
             android:layout_height="48dp"
             android:layout_marginStart="6dp"
+            android:letterSpacing="0.06"
+            android:paddingLeft="4dp"
+            android:paddingRight="4dp"
             android:text="音声\nHABLAR"
             android:textSize="11sp" />
 
         <TextView
             android:id="@+id/btnEnviar"
             style="@style/BotonLleno"
-            android:layout_width="72dp"
+            android:layout_width="76dp"
             android:layout_height="48dp"
             android:layout_marginStart="6dp"
+            android:letterSpacing="0.06"
+            android:paddingLeft="4dp"
+            android:paddingRight="4dp"
             android:text="送信\nENVIAR"
             android:textSize="11sp" />
     </LinearLayout>

@@ -352,6 +352,10 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         final String t = texto.trim();
         if (t.isEmpty() || ocupado) return;
         if (!Accesos.tiene(this, Accesos.CLAUDE)) {
+            if (tarjetaClaude != null) {   // ya hay una pidiendolo: se ensena esa
+                scroll.post(() -> scroll.smoothScrollTo(0, tarjetaClaude.getTop()));
+                return;
+            }
             tarjetaAcceso(Accesos.CLAUDE, "Para pensar y contestarte necesito mi cerebro.", si -> {
                 if (si) envia(t);
             });
@@ -628,8 +632,16 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         t.addView(r);
     }
 
-    private void tarjetaAcceso(String acceso, String motivo, Hecho h) {
+    private LinearLayout tarjetaClaude;   // tarjeta abierta pidiendo la clave de Claude
+
+    private void tarjetaAcceso(String acceso, String motivo, Hecho h0) {
         LinearLayout t = tarjeta("アクセス · L.A.N.A PIDE ACCESO: " + Accesos.nombre(acceso));
+        final boolean esClaude = acceso.equals(Accesos.CLAUDE);
+        if (esClaude) tarjetaClaude = t;
+        Hecho h = si -> {
+            if (esClaude && tarjetaClaude == t) tarjetaClaude = null;
+            h0.hecho(si);
+        };
         if (motivo != null && !motivo.isEmpty()) t.addView(parrafo("«" + motivo + "»", 16, R.color.tinta));
         t.addView(parrafo(Accesos.descripcion(acceso), 13, R.color.tinta2));
         final LinearLayout[] fila = new LinearLayout[1];
