@@ -368,6 +368,7 @@ public class Flotante extends Service implements Herramientas.Puente {
         String nombre = n.nombre();
         String m = "No reconozco tu voz. Solo le hago caso a " + (nombre.isEmpty() ? "mi dueño" : nombre) + ".";
         bocadillo(m);
+        if (n.prueba != null) Log.i(TAG, "burbuja: prueba terminada (voz rechazada)");
         n.anota("accion", "voz no reconocida desde la burbuja: ignorada (parecido " + v.parecido() + " %)");
         if (n.prefs.getBoolean("voz", true) && n.prueba == null) n.voz.dice(m);
     }
@@ -533,10 +534,25 @@ public class Flotante extends Service implements Herramientas.Puente {
             lpBoc.gravity = Gravity.TOP | Gravity.START;
         }
         lpBoc.width = ancho;
-        boolean izquierda = lp.x + lado / 2 < s[0] / 2;
-        int x = izquierda ? lp.x + lado : lp.x - ancho;
-        lpBoc.x = Math.max(margen, Math.min(s[0] - ancho - margen, x));
-        lpBoc.y = Math.max(dp(30), Math.min(s[1] - dp(320), lp.y + lado / 6));
+        // la moneda dentro de su ventana (la ventana es mas grande por el halo)
+        int d = Math.round(burbuja.diametroPx()), borde = (lado - d) / 2;
+        int izq = lp.x + borde, der = lp.x + borde + d, arriba = lp.y + borde, abajo = lp.y + borde + d;
+        if (izq - margen >= ancho || s[0] - der - margen >= ancho) {          // cabe al lado
+            boolean aLaDerecha = s[0] - der >= izq;
+            lpBoc.gravity = Gravity.TOP | Gravity.START;
+            lpBoc.x = aLaDerecha ? der + dp(4) : izq - ancho - dp(4);
+            lpBoc.y = Math.max(dp(30), Math.min(s[1] - dp(320), arriba));
+        } else {                                                             // debajo o encima, centrado en la moneda
+            int cx = (izq + der) / 2;
+            lpBoc.x = Math.max(margen, Math.min(s[0] - ancho - margen, cx - ancho / 2));
+            if (abajo < s[1] * 0.6f) {
+                lpBoc.gravity = Gravity.TOP | Gravity.START;
+                lpBoc.y = abajo + dp(6);
+            } else {
+                lpBoc.gravity = Gravity.BOTTOM | Gravity.START;
+                lpBoc.y = s[1] - arriba + dp(6);
+            }
+        }
         try {
             if (!bocPuesto) {
                 wm.addView(bocadillo, lpBoc);
