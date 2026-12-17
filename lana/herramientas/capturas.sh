@@ -173,7 +173,7 @@ adb shell settings put secure accessibility_enabled 1
 for k in $(seq 1 15); do adb logcat -d -s LANA-voz:I | grep -q "servicio de accesibilidad conectado" && break; sleep 1; done
 adb shell am start -W -a android.settings.SETTINGS > /dev/null
 sleep 3
-adb shell am start -W -n com.lana.asistente/.MainActivity --es prueba_pantalla "'leer;pulsar:Battery;leer;atras;pulsar:Display;leer;captura;atras;bajar'" > /dev/null
+adb shell am start -W -n com.lana.asistente/.MainActivity --es prueba_pantalla "'leer;pulsar:Battery;leer;atras;bajar;leer;pulsar:Display;leer;captura;atras'" > /dev/null
 for k in $(seq 1 30); do adb logcat -d -s LANA-voz:I | grep -q "pantalla prueba pulsar:Battery" && break; sleep 1; done
 sleep 2
 adb exec-out screencap -p > "$OUT/18-pantalla-pulsada.png"
@@ -183,8 +183,10 @@ cat "$OUT/pantalla.txt"
 grep "prueba leer" "$OUT/pantalla.txt" | head -1 | grep -qE "Battery|Display|Network|Bater|Pantalla" || { echo "::error::No lee la pantalla de Ajustes"; FALLOS=1; }
 grep -q "prueba pulsar:Battery -> Pulsado" "$OUT/pantalla.txt" || { echo "::error::No pulsa «Battery»"; FALLOS=1; }
 grep "prueba leer" "$OUT/pantalla.txt" | sed -n 2p | grep -qiE "Battery usage|Battery Saver|Adaptive|percentage|Bater" || { echo "::error::Tras pulsar no ve la pantalla nueva"; FALLOS=1; }
+L1=$(grep "prueba leer" "$OUT/pantalla.txt" | sed -n 1p | cut -d'>' -f2-); L3=$(grep "prueba leer" "$OUT/pantalla.txt" | sed -n 3p | cut -d'>' -f2-)
+[ "$L1" != "$L3" ] || { echo "::error::«baja la pantalla» no mueve la pantalla"; FALLOS=1; }
 grep -q "prueba pulsar:Display -> Pulsado" "$OUT/pantalla.txt" || echo "::warning::No encuentra «Display» bajando"
-grep "prueba leer" "$OUT/pantalla.txt" | sed -n 3p | grep -qiE "Brightness|Dark theme|Screen timeout" || echo "::warning::Tras bajar y pulsar «Display» no ve sus ajustes"
+grep "prueba leer" "$OUT/pantalla.txt" | sed -n 4p | grep -qiE "Brightness|Dark theme|Screen timeout" || echo "::warning::Tras bajar y pulsar «Display» no ve sus ajustes"
 grep -qE "prueba captura -> captura de [0-9]{5,} bytes" "$OUT/pantalla.txt" || echo "::warning::Sin captura de pantalla"
 grep -q "prueba atras -> Atr" "$OUT/pantalla.txt" || { echo "::error::No va atrás"; FALLOS=1; }
 

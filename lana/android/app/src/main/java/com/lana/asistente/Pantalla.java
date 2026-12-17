@@ -333,7 +333,15 @@ public class Pantalla extends AccessibilityService {
                 mayor = n;
             }
         }
-        return mayor != null && mayor.performAction(bajar ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+        if (mayor == null) {
+            Log.i(TAG, "pantalla: no hay nada desplazable");
+            return false;
+        }
+        Rect b = new Rect();
+        mayor.getBoundsInScreen(b);
+        boolean ok = mayor.performAction(bajar ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+        Log.i(TAG, "pantalla: desplaza " + mayor.getClassName() + " " + b.toShortString() + " -> " + ok);
+        return ok;
     }
 
     private String desliza(boolean bajar) {
@@ -345,6 +353,10 @@ public class Pantalla extends AccessibilityService {
         DisplayMetrics dm = getResources().getDisplayMetrics();
         int x = dm.widthPixels / 2, y1 = dm.heightPixels * 7 / 10, y2 = dm.heightPixels * 3 / 10;
         boolean ok = bajar ? gesto(x, y1, x, y2, 350) : gesto(x, y2, x, y1, 350);
+        espera(500);
+        boolean cambia = !firma().equals(antes);
+        Log.i(TAG, "pantalla: deslizar con el dedo " + ok + ", cambia " + cambia);
+        if (ok && !cambia) return bajar ? "Ya estás abajo del todo." : "Ya estás arriba del todo.";
         return ok ? (bajar ? "Bajado." : "Subido.") : "No he podido moverme por la pantalla.";
     }
 
