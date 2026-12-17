@@ -1,1 +1,6 @@
 esp32/XRTboxESP32/xrtbox_version.h
+
+# oido neuronal de L.A.N.A: se baja en cada compilacion (lana/herramientas/red_voz.sh)
+lana/android/app/src/main/jniLibs/
+lana/android/app/src/main/assets/voz-campplus.onnx
+lana/android/app/src/main/assets/voz-version.txt

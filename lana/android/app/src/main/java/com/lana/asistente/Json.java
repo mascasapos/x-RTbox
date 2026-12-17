@@ -269,6 +269,19 @@ public final class Json {
         return def;
     }
 
+    public static double real(Map<String, Object> m, String k, double def) {
+        Object v = m == null ? null : m.get(k);
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof String) {
+            try {
+                return Double.parseDouble(((String) v).trim());
+            } catch (NumberFormatException e) {
+                return def;
+            }
+        }
+        return def;
+    }
+
     public static boolean si(Map<String, Object> m, String k, boolean def) {
         Object v = m == null ? null : m.get(k);
         if (v instanceof Boolean) return (Boolean) v;

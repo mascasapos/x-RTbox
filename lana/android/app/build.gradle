@@ -10,8 +10,15 @@ android {
         applicationId 'com.lana.asistente'
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName '1.0'
+        versionCode 2
+        versionName '2.0'
+    }
+
+    // El oido neuronal (sherpa-onnx) va comprimido dentro de la APK para que pese menos al descargarla.
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
+        }
     }
 
     // Firma: si en GitHub existen los secretos LANA_FIRMA (el .jks en base64) y LANA_FIRMA_CLAVE, cada version

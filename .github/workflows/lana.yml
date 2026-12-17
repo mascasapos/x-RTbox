@@ -28,9 +28,35 @@ jobs:
         run: |
           S=lana/android/app/src/main/java/com/lana/asistente
           mkdir -p build/pruebas
-          javac -encoding UTF-8 -d build/pruebas $S/Json.java $S/Claude.java $S/Agente.java $S/Correo.java lana/pruebas/*.java
+          javac -nowarn -encoding UTF-8 -d build/pruebas $S/Json.java $S/Claude.java $S/Agente.java $S/Correo.java $S/Huella.java $S/VozNeuronal.java \
+            lana/android/app/src/main/java/com/k2fsa/sherpa/onnx/*.java lana/pruebas/*.java
           java -Dfile.encoding=UTF-8 -cp build/pruebas NucleoTest
           java -Dfile.encoding=UTF-8 -cp build/pruebas CorreoTest
+
+      - name: Voces de prueba (sinteticas con flite y reales de free-spoken-digit-dataset)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg python3-numpy python3-scipy > /dev/null
+          bash lana/herramientas/voces_prueba.sh build/voces
+          git clone -q --depth 1 https://github.com/Jakobovski/free-spoken-digit-dataset build/fsdd
+          python3 lana/herramientas/voces_reales.py build/fsdd/recordings build/reales
+
+      - name: Oido neuronal (sherpa-onnx y modelo CAM++)
+        run: bash lana/herramientas/red_voz.sh
+
+      - name: Pruebas de la huella de voz
+        run: |
+          java -Dfile.encoding=UTF-8 -cp build/pruebas HuellaTest build/voces build/reales
+          java -Dfile.encoding=UTF-8 -Dsherpa_onnx.native.path=build/red/linux -cp build/pruebas NeuronalTest build/red/modelo.onnx build/voces build/reales
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lana-voces
+          path: |
+            build/voces/A-*
+            build/voces/B-*
+            build/reales/nicolas-*
+            build/reales/george-*
 
       - name: Preparar Gradle
         uses: gradle/actions/setup-gradle@v4
