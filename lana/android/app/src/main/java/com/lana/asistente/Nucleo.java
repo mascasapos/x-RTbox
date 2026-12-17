@@ -14,6 +14,8 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -43,6 +45,11 @@ public final class Nucleo implements Herramientas.Puente, Voz.Oyente {
     /** Trabajo de voz pesado (cargar la red). */
     public final ExecutorService hiloVoz = Executors.newSingleThreadExecutor();
     public volatile Agente agente;
+    public final Herramientas herramientas;
+    /** Todo lo hablado y hecho, en un fichero del movil. */
+    public final Archivo archivo;
+    /** El cerebro sin IA. */
+    public final Local local = new Local();
     public final Voz voz;
     public final Oido oido;
     /** Hay una pregunta en marcha (de la pantalla o de la burbuja). */
@@ -80,24 +87,254 @@ public final class Nucleo implements Herramientas.Puente, Voz.Oyente {
         prefs = c.getSharedPreferences("ajustes", Context.MODE_PRIVATE);
         voz = new Voz(c, this);
         oido = new Oido(c);
+        archivo = new Archivo(c.getFilesDir());
+        herramientas = new Herramientas(c, this);
+        herramientas.archivo(archivo);
         cargaPantalla();
-        creaAgente();
+        agente = new Agente(new Claude(Caja.saca(ctx, "claude")), herramientas, ajustesClaude(), ctx.getFilesDir());
+        herramientas.memoria(agente.memoria());
         hiloVoz.execute(this::cargaRed);          // el oido neuronal se prepara en segundo plano
     }
 
     // =====================================================================
     //  Cerebro
     // =====================================================================
-    public void creaAgente() {
+    /** Se han cambiado claves o ajustes: los cerebros se vuelven a preparar en la siguiente pregunta. */
+    public synchronized void creaAgente() {
+        groqC = null;
+        nvidiaC = null;
+    }
+
+    private Agente.Ajustes ajustesClaude() {
         Agente.Ajustes aj = new Agente.Ajustes();
         aj.modelo = prefs.getString("modelo", MainActivity.MODELO_POR_DEFECTO);
         aj.esfuerzo = prefs.getString("esfuerzo", "low");
         aj.web = prefs.getBoolean("web", true);
         aj.nombre = prefs.getString("nombre", "");
-        Herramientas h = new Herramientas(ctx, this);
-        Agente a = new Agente(new Claude(Caja.saca(ctx, "claude")), h, aj, ctx.getFilesDir());
-        h.memoria(a.memoria());
-        agente = a;
+        return aj;
+    }
+
+    /** Los cerebros gratis tienen cupos pequenos: menos conversacion y herramientas cortas. */
+    private Agente.Ajustes ajustesNube() {
+        Agente.Ajustes aj = new Agente.Ajustes();
+        aj.nombre = prefs.getString("nombre", "");
+        aj.web = false;
+        aj.esfuerzo = "";
+        aj.cortas = true;
+        aj.maxMensajes = 16;
+        aj.maxCaracteres = 16000;
+        aj.maxTokens = 1500;
+        return aj;
+    }
+
+    private Nube groqC, nvidiaC;
+    private String groqK, nvidiaK;
+
+    @SuppressWarnings("unchecked")
+    private List<String> modelos(String acceso, String[] porDefecto) {
+        try {
+            List<String> l = new ArrayList<>();
+            for (Object o : (List<Object>) Json.lee(prefs.getString(acceso + "_modelos", "[]"))) l.add(String.valueOf(o));
+            if (!l.isEmpty()) return l;
+        } catch (RuntimeException e) {
+            // por defecto
+        }
+        return new ArrayList<>(Arrays.asList(porDefecto));
+    }
+
+    static final String[] GROQ_POR_DEFECTO = {"openai/gpt-oss-120b", "qwen/qwen3-32b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"};
+    static final String[] NVIDIA_POR_DEFECTO = {"nvidia/nemotron-3-super-120b-a12b", "nvidia/llama-3.3-nemotron-super-49b-v1.5", "meta/llama-3.3-70b-instruct"};
+
+    private synchronized Nube groq() {
+        String k = Caja.saca(ctx, Accesos.GROQ);
+        if (k == null || k.trim().isEmpty()) return null;
+        if (groqC == null || !k.equals(groqK)) {
+            groqC = new Nube("Groq", Nube.GROQ, k, modelos(Accesos.GROQ, GROQ_POR_DEFECTO));
+            groqK = k;
+        }
+        return groqC;
+    }
+
+    private synchronized Nube nvidia() {
+        String k = Caja.saca(ctx, Accesos.NVIDIA);
+        if (k == null || k.trim().isEmpty()) return null;
+        if (nvidiaC == null || !k.equals(nvidiaK)) {
+            nvidiaC = new Nube("Nemotron", Nube.NVIDIA, k, modelos(Accesos.NVIDIA, NVIDIA_POR_DEFECTO));
+            nvidiaK = k;
+        }
+        return nvidiaC;
+    }
+
+    /** El cerebro para lo complicado: {Claude, Agente.Ajustes}, o null si no hay ninguno conectado. forzado: groq, nvidia, claude, auto o null. */
+    Object[] cerebro(String forzado) {
+        String ck = Caja.saca(ctx, Accesos.CLAUDE);
+        boolean hayClaude = ck != null && !ck.trim().isEmpty();
+        boolean auto = forzado == null || "auto".equals(forzado);
+        if ("claude".equals(forzado) || (auto && "claude".equals(prefs.getString("cerebro", "gratis")) && hayClaude))
+            return hayClaude ? new Object[]{new Claude(ck), ajustesClaude()} : null;
+        List<Claude> l = new ArrayList<>();
+        Nube g = "nvidia".equals(forzado) ? null : groq(), n = "groq".equals(forzado) ? null : nvidia();
+        if (g != null) l.add(g);
+        if (n != null) l.add(n);
+        if (l.isEmpty()) return null;
+        return new Object[]{l.size() == 1 ? l.get(0) : new Nube.Relevo(l), ajustesNube()};
+    }
+
+    public boolean hayCerebro() {
+        return cerebro(null) != null;
+    }
+
+    static String accesoDe(String cerebro) {
+        if ("claude".equals(cerebro)) return Accesos.CLAUDE;
+        if ("nvidia".equals(cerebro)) return Accesos.NVIDIA;
+        return Accesos.GROQ;
+    }
+
+    // =====================================================================
+    //  Responder: primero el movil solo; si se complica, una IA; si no hay, pide unirse a Groq
+    // =====================================================================
+    private final Local.Contexto contexto = new Local.Contexto() {
+        @Override
+        public long ahora() {
+            return System.currentTimeMillis();
+        }
+
+        @Override
+        public String nombre() {
+            return Nucleo.this.nombre();
+        }
+
+        @Override
+        public boolean mensajeDe(String chat) {
+            try {
+                return Accesos.avisosActivos(ctx) && Avisos.paraResponder(chat) != null;
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
+
+        @Override
+        public List<String> notas() {
+            return agente.memoria().notas();
+        }
+
+        @Override
+        public boolean ultimaFueIA() {
+            return System.currentTimeMillis() - agente.ultimaIA < 3 * 60_000L;
+        }
+    };
+
+    /** Atiende lo que le dices (llamar desde un hilo de fondo: puede esperar a que concedas un acceso). canal: pantalla o burbuja. */
+    public void responde(String t, String canal, Agente.Oyente o0) {
+        final long inicio = System.currentTimeMillis();
+        final StringBuilder dicho = new StringBuilder();
+        Agente.Oyente o = new Agente.Oyente() {
+            @Override
+            public void estado(String q) {
+                o0.estado(q);
+            }
+
+            @Override
+            public void texto(String x) {
+                dicho.append(x);
+                o0.texto(x);
+            }
+
+            @Override
+            public void herramienta(String n, Map<String, Object> e) {
+                archivo.anota("accion", MainActivity.describe(n, e), canal);
+                o0.herramienta(n, e);
+            }
+
+            @Override
+            public void fin(String x, List<String[]> f) {
+                archivo.anota("lana", dicho.length() > 0 ? dicho.toString() : x, canal);
+                o0.fin(x, f);
+            }
+
+            @Override
+            public void error(String m) {
+                archivo.anota("error", m, canal);
+                o0.error(m);
+            }
+        };
+        agente.accesos(Accesos.resumen(ctx));
+        Local.Plan p = null;
+        try {
+            p = local.entiende(t, contexto);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "el cerebro sin IA no ha entendido: " + e);
+        }
+        archivo.anota("yo", t, canal);
+        Log.i(TAG, "responde: " + (p == null ? "complicado" : p.toString()));
+        if (p != null && !Local.Plan.CEREBRO.equals(p.tipo) && !Local.Plan.UNIRSE.equals(p.tipo)) {
+            ejecutaLocal(p, t, o, inicio);
+            return;
+        }
+        if (p != null && Local.Plan.UNIRSE.equals(p.tipo)) {
+            String acceso = accesoDe(p.cerebro), quien = Accesos.nombreCorto(acceso);
+            boolean ya = Accesos.tiene(ctx, acceso) || pideAcceso(acceso, "Para pensar lo que se complique.");
+            creaAgente();
+            String r = ya && Accesos.tiene(ctx, acceso) ? "Hecho: ya estoy conectada a " + quien + ". Lo complicado se lo preguntaré a " + quien + "."
+                    : "Vale, sin " + quien + " de momento.";
+            o.texto(r);
+            o.fin(r, Collections.emptyList());
+            return;
+        }
+        String pregunta = p != null ? p.texto : t, forzado = p != null ? p.cerebro : null;
+        Object[] c = cerebro(forzado);
+        if (c == null) {
+            String acceso = accesoDe(forzado), quien = Accesos.nombreCorto(acceso);
+            String motivo = Accesos.GROQ.equals(acceso) ? "Esto se me complica sin ayuda. Para pensarlo necesito unirme a Groq, que es gratis."
+                    : "Para preguntárselo a " + quien + " necesito que me des acceso.";
+            o.estado("piensa");
+            if (prefs.getBoolean("voz", true) && prueba == null) voz.dice(motivo);
+            boolean si = pideAcceso(acceso, motivo);
+            creaAgente();
+            c = si ? cerebro(forzado) : null;
+            if (c == null) {
+                String r = Accesos.GROQ.equals(acceso) ? "Vale. Sin Groq hago lo sencillo: alarmas, temporizadores, llamadas, mensajes, tu agenda, buscar en lo que hemos hablado… "
+                        + "Cuando quieras, dime «únete a Groq»." : "Vale, sin " + quien + ".";
+                o.texto(r);
+                o.fin(r, Collections.emptyList());
+                return;
+            }
+        }
+        agente.pregunta(pregunta, o, (Claude) c[0], (Agente.Ajustes) c[1]);
+    }
+
+    private void ejecutaLocal(Local.Plan p, String t, Agente.Oyente o, long inicio) {
+        String r;
+        switch (p.tipo) {
+            case Local.Plan.HERRAMIENTA: {
+                o.estado("usa");
+                o.herramienta(p.herramienta, p.entrada);
+                String res;
+                try {
+                    res = herramientas.ejecuta(p.herramienta, p.entrada);
+                } catch (Exception e) {
+                    res = "No he podido: " + (e.getMessage() == null ? e.toString() : e.getMessage());
+                }
+                r = Local.habla(p, res);
+                break;
+            }
+            case Local.Plan.ARCHIVO: {
+                List<Archivo.Entrada> l = archivo.busca(p.consulta, p.desde, Math.min(p.hasta, inicio - 1), 4);
+                r = l.isEmpty() ? "No encuentro nada de «" + p.consulta + "» en mi archivo."
+                        : (l.size() == 1 ? "He encontrado esto:\n" : "Esto es lo que tengo:\n") + Archivo.cuenta(l);
+                break;
+            }
+            case Local.Plan.ULTIMAS: {
+                List<Archivo.Entrada> l = archivo.ultimas(p.quien, p.desde, Math.min(p.hasta, inicio - 1), 5);
+                r = l.isEmpty() ? "No tengo nada apuntado de ese momento." : "Lo último:\n" + Archivo.cuenta(l);
+                break;
+            }
+            default:
+                r = p.texto == null ? "Hecho." : p.texto;
+        }
+        o.texto(r);
+        o.fin(r, Collections.emptyList());
+        agente.anotaLocal(t, r);
     }
 
     // ---------------- Puente: a la pantalla si se ve; si no, a la burbuja ----------------

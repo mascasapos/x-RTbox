@@ -19,14 +19,22 @@ foto 1-arranque
 foto 2-conversacion conversacion
 foto 3-accesos accesos
 foto 4-ajustes ajustes
-# escribir algo sin clave: tiene que pedir el acceso a Claude sin cerrarse
+# sin ninguna IA: lo sencillo lo contesta el movil; lo complicado pide unirse a Groq (sin cerrarse)
+escribe() { adb shell input tap 300 2200 || true; adb shell input text "$1" || true; adb shell input keyevent 66 || true; }
 adb shell am start -S -W -n com.lana.asistente/.MainActivity
 sleep 4
-adb shell input tap 300 2200 || true
-adb shell input text "hola%slana" || true
-adb shell input keyevent 66 || true
+escribe "que%shora%ses"
 sleep 3
-adb exec-out screencap -p > "$OUT/5-sin-clave.png"
+adb exec-out screencap -p > "$OUT/5-sin-ia.png"
+adb shell input keyevent 4 || true
+sleep 1
+escribe "explicame%spor%sque%sel%scielo%ses%sazul"
+sleep 5
+adb exec-out screencap -p > "$OUT/5b-pide-groq.png"
+adb logcat -d -s LANA-voz:I | grep "responde:" | tee "$OUT/cerebro.txt"
+grep -q "responde: dice" "$OUT/cerebro.txt" || { echo "::error::El cerebro sin IA no ha contestado"; FALLOS=1; }
+grep -q "responde: complicado" "$OUT/cerebro.txt" || { echo "::error::Lo complicado no ha ido a la IA"; FALLOS=1; }
+adb shell input keyevent 4 || true
 
 # --- modo conversacion: la burbuja 暴 (moneda de 1 euro), se arrastra y recuerda su sitio
 posicion() { adb logcat -d -s LANA-voz:I | grep "burbuja en" | tail -1 | sed 's/.*burbuja en \([0-9]*\) \([0-9]*\).*/\1 \2/'; }

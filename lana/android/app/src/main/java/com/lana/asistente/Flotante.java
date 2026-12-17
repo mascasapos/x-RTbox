@@ -385,19 +385,13 @@ public class Flotante extends Service implements Herramientas.Puente {
             abreApp(t);
             return;
         }
-        if (!Accesos.tiene(this, Accesos.CLAUDE)) {
-            termina();
-            bocadillo("Para pensar necesito mi cerebro (tu clave de Claude). Mantén pulsada la burbuja para abrirme.");
-            return;
-        }
         n.anota("yo", t);
         bocadillo("TÚ ◂ " + t);
         respuesta = new StringBuilder();
         n.ocupado = true;
         burbuja.modo(Burbuja.Modo.PIENSA);
         final boolean hablar = n.prefs.getBoolean("voz", true);
-        n.agente.accesos(Accesos.resumen(this));
-        n.hilo.execute(() -> n.agente.pregunta(t, new Agente.Oyente() {
+        n.hilo.execute(() -> n.responde(t, "burbuja", new Agente.Oyente() {
             @Override
             public void estado(String q) {
             }

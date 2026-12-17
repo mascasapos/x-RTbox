@@ -161,7 +161,10 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             pruebaVoz(pv);
         } else {
             pintaPantalla();
-            if (!Accesos.tiene(this, Accesos.CLAUDE)) bienvenida();
+            if (!prefs.getBoolean("bienvenida_sin_ia", false)) {
+                prefs.edit().putBoolean("bienvenida_sin_ia", true).apply();
+                bienvenida();
+            }
             extras(getIntent());
         }
     }
@@ -467,16 +470,6 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             else pideBorrarRegistro();
             return;
         }
-        if (!Accesos.tiene(this, Accesos.CLAUDE)) {
-            if (tarjetaClaude != null) {   // ya hay una pidiendolo: se ensena esa
-                scroll.post(() -> scroll.smoothScrollTo(0, tarjetaClaude.getTop()));
-                return;
-            }
-            tarjetaAcceso(Accesos.CLAUDE, "Para pensar y contestarte necesito mi cerebro.", si -> {
-                if (si) envia(t);
-            });
-            return;
-        }
         entrada.setText("");
         voz.calla();
         anotaYo(t, true);
@@ -487,9 +480,8 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         nucleo.ocupado = true;
         btnEnviar.setText("停止\nPARAR");
         respuesta = null;
-        nucleo.agente.accesos(Accesos.resumen(this));
         final boolean hablar = prefs.getBoolean("voz", true);
-        hilo.execute(() -> nucleo.agente.pregunta(t, new Agente.Oyente() {
+        hilo.execute(() -> nucleo.responde(t, "pantalla", new Agente.Oyente() {
             @Override
             public void estado(String q) {
                 ui.post(() -> MainActivity.this.estado(q));
@@ -580,6 +572,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             case "volumen": return "volumen " + Json.numero(e, "nivel", 0) + " %";
             case "linterna": return Json.si(e, "encender", true) ? "enciende la linterna" : "apaga la linterna";
             case "ubicacion": return "mira dónde estás";
+            case "buscar_archivo": return "busca en su archivo «" + Json.texto(e, "consulta", "") + "»";
             default: return n;
         }
     }
@@ -818,7 +811,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             concede(acceso, ok -> {
                 cierraTarjeta(t, fila[0], ok ? "✓ CONCEDIDO" : "✕ NO CONCEDIDO");
                 pintaAccesos();
-                if (ok && (acceso.equals(Accesos.CLAUDE))) creaAgente();
+                if (ok) creaAgente();
                 h.hecho(ok);
             });
         });
@@ -847,6 +840,10 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         switch (acceso) {
             case Accesos.CLAUDE:
                 dialogoClaude(h);
+                return;
+            case Accesos.GROQ:
+            case Accesos.NVIDIA:
+                dialogoNube(acceso, h);
                 return;
             case Accesos.CORREO:
                 dialogoCorreo(h);
@@ -977,7 +974,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             String k = clave.getText().toString().trim();
             if (k.isEmpty()) return;
             estado.setText("Comprobando…");
-            hilo.execute(() -> {
+            new Thread(() -> {
                 try {
                     List<String[]> mods = new Claude(k).modelos();
                     ui.post(() -> {
@@ -990,7 +987,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                 } catch (Exception e) {
                     ui.post(() -> estado.setText(e.getMessage()));
                 }
-            });
+            }).start();
         }));
         d.show();
     }
@@ -1049,7 +1046,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             String em = email.getText().toString().trim(), cl = clave.getText().toString();
             if (!em.contains("@") || cl.trim().isEmpty()) return;
             estado.setText("Entrando en tu correo…");
-            hilo.execute(() -> {
+            new Thread(() -> {
                 try {
                     new Correo().comprueba(Correo.cuenta(em, cl));
                     ui.post(() -> {
@@ -1062,7 +1059,79 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                 } catch (Exception e) {
                     ui.post(() -> estado.setText(e.getMessage() == null ? e.toString() : e.getMessage()));
                 }
-            });
+            }).start();
+        }));
+        d.show();
+    }
+
+    /** Groq o NVIDIA: explica como sacar la clave gratis, la comprueba con una pregunta minima y la guarda cifrada. */
+    private void dialogoNube(String acceso, Hecho h) {
+        final boolean esGroq = acceso.equals(Accesos.GROQ);
+        final String nombre = Accesos.nombreCorto(acceso), url = esGroq ? "https://console.groq.com/keys" : "https://build.nvidia.com";
+        LinearLayout l = columna();
+        TextView ex = parrafo(esGroq
+                ? "1. Entra en console.groq.com (vale tu cuenta de Google; no pide tarjeta).\n2. Ve a API Keys y pulsa «Create API Key».\n3. Copia la clave (empieza por gsk_) y pégala aquí.\n\n"
+                + "Es gratis, con un límite diario. Lo sencillo lo sigo haciendo yo sola; solo lo complicado se manda a Groq."
+                : "1. Entra en build.nvidia.com y crea una cuenta gratis (no pide tarjeta).\n2. Abre un modelo Nemotron y pulsa «Get API Key».\n3. Copia la clave (empieza por nvapi-) y pégala aquí.\n\n"
+                + "Es un servicio de prueba: NVIDIA puede guardar lo que se le manda. Solo lo uso de reserva, cuando Groq falla o se agota.", 13, R.color.tinta2);
+        ex.setPadding(0, 0, 0, dp(10));
+        l.addView(ex);
+        TextView abrir = boton("ABRIR " + (esGroq ? "CONSOLE.GROQ.COM" : "BUILD.NVIDIA.COM"), false);
+        l.addView(abrir, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
+        abrir.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (ActivityNotFoundException e) {
+                Toast.makeText(this, url, Toast.LENGTH_LONG).show();
+            }
+        });
+        EditText clave = campo(esGroq ? "gsk_…" : "nvapi-…", true);
+        l.addView(clave, anchoTotal(10));
+        TextView estado = parrafo("", 13, R.color.tinta);
+        estado.setPadding(0, dp(8), 0, 0);
+        l.addView(estado);
+        final boolean[] respondido = {false};
+        AlertDialog d = new AlertDialog.Builder(this).setTitle(Accesos.japones(acceso) + " · " + Accesos.nombre(acceso)).setView(l)
+                .setPositiveButton("COMPROBAR Y GUARDAR", null).setNegativeButton("AHORA NO", null).create();
+        d.setOnDismissListener(x -> {
+            if (!respondido[0]) {
+                respondido[0] = true;
+                h.hecho(false);
+            }
+        });
+        d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String k = clave.getText().toString().trim();
+            if (k.isEmpty()) return;
+            estado.setText("Comprobando con " + nombre + "…");
+            String base = esGroq ? Nube.GROQ : Nube.NVIDIA;
+            new Thread(() -> {
+                try {
+                    List<String> ids = new ArrayList<>();
+                    try {
+                        for (String[] m : new Nube(nombre, base, k, new ArrayList<>()).modelos()) ids.add(m[0]);
+                    } catch (Claude.ErrorApi e) {
+                        if (e.codigo == 401 || e.codigo == 403) throw e;
+                    }
+                    List<String> elegidos = Nube.elige(ids, esGroq);
+                    if (elegidos.isEmpty()) elegidos = new ArrayList<>(java.util.Arrays.asList(esGroq ? Nucleo.GROQ_POR_DEFECTO : Nucleo.NVIDIA_POR_DEFECTO));
+                    Nube n = new Nube(nombre, base, k, elegidos);
+                    String usado = n.prueba();
+                    List<String> orden = new ArrayList<>();
+                    orden.add(usado);
+                    for (String m : elegidos) if (!m.equals(usado)) orden.add(m);
+                    ui.post(() -> {
+                        Caja.pon(this, acceso, k);
+                        prefs.edit().putString(acceso + "_modelos", Json.escribe(orden)).apply();
+                        creaAgente();
+                        respondido[0] = true;
+                        d.dismiss();
+                        Toast.makeText(this, nombre + " conectado (" + usado + ")", Toast.LENGTH_SHORT).show();
+                        h.hecho(true);
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> estado.setText(e.getMessage() == null ? e.toString() : e.getMessage()));
+                }
+            }).start();
         }));
         d.show();
     }
@@ -1108,7 +1177,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                 if (si) quita(id);
                 else concede(id, ok -> {
                     pintaAccesos();
-                    if (ok && id.equals(Accesos.CLAUDE)) creaAgente();
+                    if (ok) creaAgente();
                     panelAccesos();
                 });
             });
@@ -1122,6 +1191,8 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     private static String quitarTexto(String id) {
         switch (id) {
             case Accesos.CLAUDE:
+            case Accesos.GROQ:
+            case Accesos.NVIDIA:
             case Accesos.CORREO:
             case Accesos.FLOTAR: return "QUITAR";
             default: return "GESTIONAR EN AJUSTES";
@@ -1131,7 +1202,9 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     private void quita(String id) {
         switch (id) {
             case Accesos.CLAUDE:
-                Caja.quita(this, "claude");
+            case Accesos.GROQ:
+            case Accesos.NVIDIA:
+                Caja.quita(this, id);
                 creaAgente();
                 break;
             case Accesos.CORREO:
@@ -1172,7 +1245,22 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         nombre.setText(prefs.getString("nombre", ""));
         l.addView(nombre, anchoTotal(4));
 
-        TextView tm = etiqueta("CEREBRO (MODELO DE CLAUDE)", R.color.tinta2, 11);
+        l.addView(etiqueta("PARA LO COMPLICADO", R.color.tinta2, 11), anchoTotal(14));
+        TextView ec = parrafo("Lo sencillo lo hago yo sola en el móvil, sin IA y gratis. " + (Accesos.tiene(this, Accesos.GROQ) ? "Groq conectado. " : "Groq sin conectar. ")
+                + (Accesos.tiene(this, Accesos.NVIDIA) ? "Nemotron conectado. " : "") + (Accesos.tiene(this, Accesos.CLAUDE) ? "Claude conectado." : ""), 13, R.color.tinta);
+        ec.setPadding(0, dp(4), 0, 0);
+        l.addView(ec);
+        RadioGroup cerebroG = new RadioGroup(this);
+        RadioButton rGratis = new RadioButton(this), rClaude = new RadioButton(this);
+        rGratis.setText("Gratis: Groq (y Nemotron si falla)");
+        rClaude.setText("Claude (de pago)");
+        rGratis.setTextColor(getColor(R.color.tinta));
+        rClaude.setTextColor(getColor(R.color.tinta));
+        cerebroG.addView(rGratis);
+        cerebroG.addView(rClaude);
+        (prefs.getString("cerebro", "gratis").equals("claude") ? rClaude : rGratis).setChecked(true);
+        l.addView(cerebroG);
+        TextView tm = etiqueta("MODELO DE CLAUDE (SI LO USAS)", R.color.tinta2, 11);
         l.addView(tm, anchoTotal(14));
         RadioGroup modelos = new RadioGroup(this);
         List<String[]> lista = new ArrayList<>();
@@ -1201,7 +1289,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         }
         l.addView(modelos);
 
-        l.addView(etiqueta("RESPUESTAS", R.color.tinta2, 11), anchoTotal(14));
+        l.addView(etiqueta("RESPUESTAS DE CLAUDE", R.color.tinta2, 11), anchoTotal(14));
         RadioGroup vel = new RadioGroup(this);
         RadioButton rap = new RadioButton(this), pen = new RadioButton(this);
         rap.setText("Rápidas (para hablar)");
@@ -1283,10 +1371,17 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         }
         l.addView(etiqueta("MEMORIA Y CONVERSACIÓN", R.color.tinta2, 11), anchoTotal(16));
 
-        TextView memoria = boton("VER LO QUE RECUERDA", false), borraConv = boton("BORRAR LA CONVERSACIÓN", false), borraMem = boton("BORRAR SU MEMORIA", false);
-        for (TextView b : new TextView[]{memoria, borraConv, borraMem}) l.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)) {{
+        TextView ea = parrafo("Archivo: " + Math.max(1, nucleo.archivo.tamano() / 1024) + " KB en la memoria del móvil, con todo lo que habéis hablado y hecho.", 13, R.color.tinta);
+        ea.setPadding(0, dp(4), 0, 0);
+        l.addView(ea);
+        TextView memoria = boton("VER LO QUE RECUERDA", false), buscaAr = boton("BUSCAR EN EL ARCHIVO", false), borraConv = boton("BORRAR LA CONVERSACIÓN", false),
+                borraMem = boton("BORRAR SU MEMORIA", false), borraAr = boton("BORRAR EL ARCHIVO", false);
+        for (TextView b : new TextView[]{memoria, buscaAr, borraConv, borraMem, borraAr}) l.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)) {{
             topMargin = dp(8);
         }});
+        buscaAr.setOnClickListener(v -> buscaArchivo());
+        borraAr.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("¿Borrar el archivo?").setMessage("Olvidará todo lo que habéis hablado y hecho hasta hoy.")
+                .setPositiveButton("BORRAR", (d2, w) -> nucleo.archivo.borraTodo()).setNegativeButton("NO", null).show());
         memoria.setOnClickListener(v -> {
             List<String> n = nucleo.agente.memoria().notas();
             new AlertDialog.Builder(this).setTitle("記憶 · LO QUE RECUERDA").setMessage(n.isEmpty() ? "Todavía nada." : "· " + String.join("\n· ", n)).setPositiveButton("CERRAR", null).show();
@@ -1311,6 +1406,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                     View marcado = modelos.findViewById(modelos.getCheckedRadioButtonId());
                     if (marcado != null) e.putString("modelo", (String) marcado.getTag());
                     e.putString("esfuerzo", rap.isChecked() ? "low" : "medium");
+                    e.putString("cerebro", rClaude.isChecked() ? "claude" : "gratis");
                     e.putBoolean("voz", hablar.isChecked());
                     e.putBoolean("web", web.isChecked());
                     e.putInt("exigencia", rex[0].isChecked() ? 0 : rex[2].isChecked() ? 2 : 1);
@@ -1761,16 +1857,41 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         }
     }
 
+    /** Busca en el archivo del movil sin preguntar a ninguna IA. */
+    private void buscaArchivo() {
+        LinearLayout l = columna();
+        EditText q = campo("Palabras (p. ej. Ana cena)", false);
+        q.setInputType(InputType.TYPE_CLASS_TEXT);
+        l.addView(q);
+        TextView res = parrafo("", 13, R.color.tinta);
+        res.setPadding(0, dp(8), 0, 0);
+        res.setTextIsSelectable(true);
+        l.addView(res);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(l);
+        AlertDialog d = new AlertDialog.Builder(this).setTitle("記録 · BUSCAR EN EL ARCHIVO").setView(sv)
+                .setPositiveButton("BUSCAR", null).setNegativeButton("CERRAR", null).create();
+        d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String t = q.getText().toString();
+            new Thread(() -> {
+                List<Archivo.Entrada> r = nucleo.archivo.busca(t, 0, System.currentTimeMillis(), 30);
+                StringBuilder b = new StringBuilder();
+                for (Archivo.Entrada e : r) b.append(e).append("\n\n");
+                ui.post(() -> res.setText(r.isEmpty() ? "Nada." : b.toString().trim()));
+            }).start();
+        }));
+        d.show();
+    }
+
     // =====================================================================
     //  Primera vez
     // =====================================================================
     private void bienvenida() {
-        anotaLana("Hola. Soy L.A.N.A, tu asistente. Para pensar necesito mi cerebro: acceso a Claude con tu clave de la API. "
-                + "Después te iré pidiendo lo demás (correo, mensajes, agenda…) cuando haga falta, y tú decides.", false);
-        tarjetaAcceso(Accesos.CLAUDE, "Para poder pensar y contestarte.", si -> {
-            if (si) anotaLana("Listo, ya pienso. Lo primero: pulsa HABLAR y di «Lana, inicia registro de voz», "
-                    + "para que aprenda tu voz y solo te haga caso a ti. ¿Cómo quieres que te llame?", true);
-        });
+        anotaLana("Hola, soy L.A.N.A. Ya funciono sin ninguna IA, aquí en el móvil y gratis: alarmas, temporizadores, linterna, volumen, música, "
+                + "llamadas, WhatsApp, tus mensajes, el correo, la agenda, la hora, la batería… Y me acuerdo de todo lo que hablemos: lo guardo en la memoria del móvil "
+                + "y lo busco por palabras («¿qué te dije ayer de Ana?»). Cuando algo se complique, te pediré unirme a Groq, que es gratis.", demo ? false : true);
+        anotaLana("Lo primero: pulsa HABLAR y di «Lana, inicia registro de voz», para que aprenda tu voz y solo te haga caso a ti.", demo ? false : true);
+        guardaPantalla();
     }
 
     // =====================================================================

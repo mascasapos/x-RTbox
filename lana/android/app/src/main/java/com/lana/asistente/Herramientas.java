@@ -67,6 +67,12 @@ public class Herramientas implements Agente.Ejecutor {
         memoria = m;
     }
 
+    private Archivo archivo;
+
+    public void archivo(Archivo a) {
+        archivo = a;
+    }
+
     private boolean asegura(String acceso, String motivo) {
         if (Accesos.tiene(ctx, acceso)) return true;
         return puente.pideAcceso(acceso, motivo) && Accesos.tiene(ctx, acceso);
@@ -141,6 +147,12 @@ public class Herramientas implements Agente.Ejecutor {
             }
             case "linterna": return linterna(Json.si(e, "encender", true));
             case "ubicacion": return ubicacion();
+            case "buscar_archivo": {
+                if (archivo == null) return "No hay archivo.";
+                long dias = Json.numero(e, "dias", 0), ahora = System.currentTimeMillis();
+                List<Archivo.Entrada> l = archivo.busca(t(e, "consulta"), dias > 0 ? ahora - dias * 86400_000L : 0, ahora, 8);
+                return l.isEmpty() ? "No hay nada sobre eso en el archivo." : Archivo.cuenta(l);
+            }
             default: return "No sé hacer «" + nombre + "».";
         }
     }

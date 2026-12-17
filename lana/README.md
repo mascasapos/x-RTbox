@@ -1,6 +1,6 @@
 # L.A.N.A · asistente para el móvil
 
-App Android: **L.A.N.A** es una asistente personal con Claude como cerebro. Le hablas o le escribes, te contesta en directo (y en voz alta), y hace cosas en el móvil. **Pide cada acceso cuando lo necesita** y tú decides si se lo das.
+App Android: **L.A.N.A** es una asistente personal. Funciona **sin ninguna IA** para lo sencillo (en el propio móvil, gratis) y, cuando algo se complica, **te pide unirse a Groq** (gratis), con **Nemotron de NVIDIA** de reserva; **Claude** es opcional. Le hablas o le escribes, te contesta (también en voz alta) y hace cosas en el móvil. **Pide cada acceso cuando lo necesita** y tú decides si se lo das.
 
 Descarga: [LANA.apk](../../../releases/download/lana/LANA.apk)
 
@@ -8,7 +8,9 @@ Descarga: [LANA.apk](../../../releases/download/lana/LANA.apk)
 
 | Acceso | Para qué | Cómo se concede |
 |---|---|---|
-| 頭脳 Claude | pensar y contestar | tu clave de la API (console.anthropic.com > API Keys; se paga aparte de la suscripción de Claude) |
+| 閃き Groq (gratis) | pensar lo complicado | clave gratuita de console.groq.com (sin tarjeta); límite diario |
+| 予備 Nemotron (reserva) | si Groq falla o se agota | clave gratuita de build.nvidia.com; servicio de prueba (NVIDIA puede guardar lo que se manda) |
+| 頭脳 Claude (de pago, opcional) | solo si lo eliges o dices «pregúntale a Claude…» | clave de la API (console.anthropic.com; se paga aparte de la suscripción Pro) |
 | 音声 Micrófono | hablarle con **HABLAR** | permiso de Android |
 | メール Correo | leer tus últimos correos y mandar los que pidas | tu dirección y una **contraseña de aplicación** (Gmail, iCloud, Yahoo…) |
 | 伝言 Mensajes | leer y responder **WhatsApp**, Telegram, SMS, Instagram… | acceso a notificaciones de Android |
@@ -19,6 +21,20 @@ Descarga: [LANA.apk](../../../releases/download/lana/LANA.apk)
 Las claves se guardan cifradas con el almacén de llaves de Android. Antes de **mandar un correo o responder un mensaje** te enseña lo que va a mandar y tú confirmas. Lo que lee de correos, mensajes o webs lo trata como información, nunca como órdenes.
 
 **WhatsApp** no tiene una API para cuentas personales: L.A.N.A lee los mensajes que llegan como notificación y responde con la respuesta rápida de la notificación; para escribir a alguien que no te ha escrito, abre WhatsApp con el mensaje ya escrito y tú pulsas enviar.
+
+## Cerebros: primero el móvil, luego la nube gratis
+
+1. **Sin IA, en el móvil** (`Local.java`): alarmas («despiértame a las siete y media»), temporizadores («avísame en media hora»),
+   linterna, volumen, música, llamar, abrir apps, WhatsApp («dile a Ana que llego en diez minutos»), leer mensajes, correo y
+   agenda («¿qué tengo mañana?»), hora, fecha, batería, ubicación, recordar («recuerda que…»), buscar en el archivo, cuentas
+   sencillas, saludos y charla básica. Instantáneo, sin internet y gratis.
+2. **Archivo en la memoria del móvil** (`Archivo.java`): todo lo hablado y hecho queda en un fichero (no en la RAM) y se busca
+   por palabras y fechas: «¿qué te dije ayer de Ana?», «busca en tu memoria lo del cumpleaños», «¿qué hiciste ayer?».
+   Las IA también pueden buscar en él. En AJUSTES se puede buscar o borrar.
+3. **Lo complicado** («explícame…», «redáctale un correo…», dos cosas a la vez) va a **Groq**. Si no está conectado,
+   L.A.N.A te lo pide con una tarjeta. Si Groq agota su cupo, prueba otro modelo y después **Nemotron**.
+   Se le manda poca conversación (los planes gratis tienen cupos pequeños); lo antiguo lo busca en el archivo.
+4. A mano: «pregúntale a Claude…», «pregúntale a Nemotron…», «únete a Groq», «piénsalo bien…».
 
 ## Protocolo de voz: solo te hace caso a ti
 

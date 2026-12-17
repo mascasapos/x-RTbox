@@ -13,17 +13,19 @@ import java.util.List;
 public final class Accesos {
 
     public static final String CLAUDE = "claude", CORREO = "correo", MENSAJES = "mensajes", CONTACTOS = "contactos",
-            CALENDARIO = "calendario", UBICACION = "ubicacion", MICROFONO = "microfono", FLOTAR = "flotar";
+            CALENDARIO = "calendario", UBICACION = "ubicacion", MICROFONO = "microfono", FLOTAR = "flotar", GROQ = "groq", NVIDIA = "nvidia";
 
     /** En el orden en que salen en la pantalla. */
-    public static final String[] TODOS = {CLAUDE, MICROFONO, FLOTAR, CORREO, MENSAJES, CONTACTOS, CALENDARIO, UBICACION};
+    public static final String[] TODOS = {MICROFONO, FLOTAR, GROQ, NVIDIA, CLAUDE, CORREO, MENSAJES, CONTACTOS, CALENDARIO, UBICACION};
 
     private Accesos() {
     }
 
     public static String nombre(String id) {
         switch (id) {
-            case CLAUDE: return "CLAUDE";
+            case CLAUDE: return "CLAUDE (DE PAGO)";
+            case GROQ: return "GROQ (GRATIS)";
+            case NVIDIA: return "NEMOTRON (RESERVA)";
             case CORREO: return "CORREO";
             case MENSAJES: return "MENSAJES";
             case CONTACTOS: return "CONTACTOS";
@@ -35,9 +37,21 @@ public final class Accesos {
         }
     }
 
+    /** «Groq», «Nemotron», «Claude»... para las frases. */
+    public static String nombreCorto(String id) {
+        switch (id) {
+            case GROQ: return "Groq";
+            case NVIDIA: return "Nemotron";
+            case CLAUDE: return "Claude";
+            default: return nombre(id).toLowerCase();
+        }
+    }
+
     public static String japones(String id) {
         switch (id) {
             case CLAUDE: return "頭脳";
+            case GROQ: return "閃き";
+            case NVIDIA: return "予備";
             case CORREO: return "メール";
             case MENSAJES: return "伝言";
             case CONTACTOS: return "連絡先";
@@ -51,7 +65,9 @@ public final class Accesos {
 
     public static String descripcion(String id) {
         switch (id) {
-            case CLAUDE: return "Mi cerebro. Con tu clave de la API de Claude pienso y te contesto. Lo que me dices se manda a Claude para responderte.";
+            case CLAUDE: return "Cerebro de pago, opcional: la API de Claude (se paga aparte de la suscripción Pro). Solo lo uso si lo eliges en AJUSTES o me dices «pregúntale a Claude…».";
+            case GROQ: return "Mi cerebro gratis para lo complicado: Groq, con una clave gratuita (sin tarjeta). Lo sencillo lo sigo haciendo yo sola en el móvil; solo lo complicado se manda a Groq.";
+            case NVIDIA: return "Cerebro de reserva gratis: Nemotron de NVIDIA. Solo lo uso si Groq falla o se agota. Es un servicio de prueba: NVIDIA puede guardar lo que se le manda.";
             case CORREO: return "Leer tus últimos correos y mandar los que me pidas (siempre te enseño el correo antes de mandarlo). Con tu dirección y una contraseña de aplicación.";
             case MENSAJES: return "Leer los mensajes que te llegan como notificación (WhatsApp, Telegram, SMS, Instagram...) y responderlos desde la notificación, con tu confirmación.";
             case CONTACTOS: return "Buscar a tus contactos para llamar, escribir por WhatsApp o mandar correos por su nombre.";
@@ -76,6 +92,8 @@ public final class Accesos {
     public static boolean tiene(Context c, String id) {
         switch (id) {
             case CLAUDE: return Caja.hay(c, "claude");
+            case GROQ: return Caja.hay(c, GROQ);
+            case NVIDIA: return Caja.hay(c, NVIDIA);
             case CORREO: return Caja.hay(c, "correo_email") && Caja.hay(c, "correo_clave");
             case MENSAJES: return avisosActivos(c);
             case FLOTAR: return Settings.canDrawOverlays(c);

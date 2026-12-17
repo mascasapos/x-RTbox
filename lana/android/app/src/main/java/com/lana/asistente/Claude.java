@@ -44,6 +44,8 @@ public class Claude {
         public final int codigo;
         public final String tipo;
         public final String original;
+        /** Segundos que pide esperar el servidor antes de reintentar (0 si no lo dice). */
+        public int espera;
 
         ErrorApi(int codigo, String tipo, String original, String mensaje) {
             super(mensaje);
@@ -73,6 +75,11 @@ public class Claude {
     public Claude(String base, String clave) {
         this.base = base;
         this.clave = clave == null ? "" : clave.trim();
+    }
+
+    /** Como se llama este cerebro (para los mensajes). */
+    public String nombre() {
+        return "Claude";
     }
 
     private HttpURLConnection abre(String ruta, String metodo) throws IOException {
