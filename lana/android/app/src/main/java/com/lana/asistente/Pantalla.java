@@ -219,11 +219,10 @@ public class Pantalla extends AccessibilityService {
         for (int i = 0; i < n.getChildCount(); i++) busca(n.getChild(i), out, prof + 1);
     }
 
-    private String pulsa(String texto) {
-        String q = normal(texto);
-        if (q.isEmpty()) return "¿Qué pulso?";
+    /** El elemento que mejor coincide con q entre los visibles, o null. */
+    private AccessibilityNodeInfo encuentra(String q) {
         AccessibilityNodeInfo r = raiz();
-        if (r == null) return "No veo la pantalla.";
+        if (r == null) return null;
         List<AccessibilityNodeInfo> todos = new ArrayList<>();
         busca(r, todos, 0);
         AccessibilityNodeInfo mejor = null;
@@ -236,6 +235,24 @@ public class Pantalla extends AccessibilityService {
                 mejor = n;
             }
         }
+        return mejor;
+    }
+
+    private String pulsa(String texto) {
+        String q = normal(texto);
+        if (q.isEmpty()) return "¿Qué pulso?";
+        if (raiz() == null) return "No veo la pantalla.";
+        AccessibilityNodeInfo mejor = encuentra(q);
+        // si no se ve, lo busca bajando un poco (como harias tu)
+        for (int i = 0; mejor == null && i < 4; i++) {
+            if (!desplaza(true)) break;
+            try {
+                Thread.sleep(700);
+            } catch (InterruptedException e) {
+                break;
+            }
+            mejor = encuentra(q);
+        }
         if (mejor == null) return "No veo «" + texto + "» en la pantalla.";
         String visto = mejor.getText() != null ? mejor.getText().toString() : String.valueOf(mejor.getContentDescription());
         for (AccessibilityNodeInfo n = mejor; n != null; n = n.getParent()) {
@@ -246,26 +263,29 @@ public class Pantalla extends AccessibilityService {
         return gesto(b.centerX(), b.centerY(), b.centerX(), b.centerY(), 60) ? "Pulsado «" + visto + "»." : "No he podido pulsar «" + visto + "».";
     }
 
-    private String desliza(boolean bajar) {
+    /** Desplaza la lista mas grande de la pantalla; false si no hay ninguna que se mueva. */
+    private boolean desplaza(boolean bajar) {
         AccessibilityNodeInfo r = raiz();
-        if (r != null) {
-            List<AccessibilityNodeInfo> todos = new ArrayList<>();
-            busca(r, todos, 0);
-            AccessibilityNodeInfo mayor = null;
-            long area = 0;
-            for (AccessibilityNodeInfo n : todos) {
-                if (!n.isScrollable()) continue;
-                Rect b = new Rect();
-                n.getBoundsInScreen(b);
-                long a = (long) b.width() * b.height();
-                if (a > area) {
-                    area = a;
-                    mayor = n;
-                }
+        if (r == null) return false;
+        List<AccessibilityNodeInfo> todos = new ArrayList<>();
+        busca(r, todos, 0);
+        AccessibilityNodeInfo mayor = null;
+        long area = 0;
+        for (AccessibilityNodeInfo n : todos) {
+            if (!n.isScrollable()) continue;
+            Rect b = new Rect();
+            n.getBoundsInScreen(b);
+            long a = (long) b.width() * b.height();
+            if (a > area) {
+                area = a;
+                mayor = n;
             }
-            if (mayor != null && mayor.performAction(bajar ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD))
-                return bajar ? "Bajado." : "Subido.";
         }
+        return mayor != null && mayor.performAction(bajar ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+    }
+
+    private String desliza(boolean bajar) {
+        if (desplaza(bajar)) return bajar ? "Bajado." : "Subido.";
         DisplayMetrics dm = getResources().getDisplayMetrics();
         int x = dm.widthPixels / 2, y1 = dm.heightPixels * 7 / 10, y2 = dm.heightPixels * 3 / 10;
         boolean ok = bajar ? gesto(x, y1, x, y2, 350) : gesto(x, y2, x, y1, 350);
