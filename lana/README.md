@@ -45,6 +45,22 @@ tamaño de una moneda de 1 euro** (23,25 mm, medida con la densidad real de tu p
 y se queda donde la sueltes (lo recuerda). Tocarla es hablar. Escucha: el anillo sigue tu voz; piensa: un arco gira;
 habla: late; si no te reconoce, se sacude. ✕ o atrás para salir; si no pasa nada en 15 s vuelve sola.
 
+## Burbuja flotante (segundo plano, encima de otras apps)
+
+Actívala en ACCESOS → 浮遊 BURBUJA (o en AJUSTES). Android te pedirá «Mostrar sobre otras apps».
+Desde entonces, al salir de L.A.N.A su burbuja 暴 se queda flotando encima de lo que uses (WhatsApp, el navegador...):
+
+- **Tócala** para hablarle: comprueba tu voz, te entiende y te contesta en un bocadillo al lado y en voz alta.
+- **Arrástrala** a cualquier sitio de la pantalla; se queda donde la sueltes.
+- **Mantenla pulsada** para abrir L.A.N.A. Suéltala sobre la **✕** que aparece abajo para quitarla.
+- Si tiene que mandar algo (un correo, una respuesta de WhatsApp) te enseña una tarjeta encima de la app para que
+  confirmes. Si le falta un acceso, te ofrece abrir su pantalla para dárselo.
+- Lo que hablas desde la burbuja queda en la conversación de L.A.N.A.
+- Mientras flota hay un aviso fijo en las notificaciones (Android lo exige para usar el micrófono con otra app
+  delante), con un botón para quitarla.
+- Algunas pantallas del sistema (Ajustes, permisos, pagos) esconden las burbujas de otras apps por seguridad:
+  ahí no se ve, y vuelve al salir de ellas.
+
 ## Qué puede hacer
 
 Contestar lo que sea (con búsqueda en internet y sus fuentes), leer y mandar correos, leer y responder mensajes, buscar contactos, abrir WhatsApp con un mensaje, marcar un número, ver y apuntar citas, alarmas y temporizadores, abrir apps y webs, buscar en Google/YouTube/mapas, controlar la música y el volumen, la linterna, la ubicación, el estado del móvil… y **recordar** lo que le cuentas de ti (memoria que puedes ver y borrar en AJUSTES).
