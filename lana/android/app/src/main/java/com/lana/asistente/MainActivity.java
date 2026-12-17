@@ -1281,6 +1281,8 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         escenario.setVisibility(View.VISIBLE);
         escenario.animate().alpha(1f).setDuration(220).start();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().setStatusBarColor(getColor(R.color.tenue));       // cambia toda la pantalla, barras incluidas
+        getWindow().setNavigationBarColor(getColor(R.color.tenue));
         InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         if (imm != null) imm.hideSoftInputFromWindow(entrada.getWindowToken(), 0);
         bajaBrillo();
@@ -1296,6 +1298,8 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             if (!enEscena) escenario.setVisibility(View.GONE);
         }).start();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        getWindow().setStatusBarColor(getColor(R.color.fondo));
+        getWindow().setNavigationBarColor(getColor(R.color.fondo));
         WindowManager.LayoutParams lp = getWindow().getAttributes();
         lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
         getWindow().setAttributes(lp);

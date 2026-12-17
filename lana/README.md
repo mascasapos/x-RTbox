@@ -20,6 +20,31 @@ Las claves se guardan cifradas con el almacén de llaves de Android. Antes de **
 
 **WhatsApp** no tiene una API para cuentas personales: L.A.N.A lee los mensajes que llegan como notificación y responde con la respuesta rápida de la notificación; para escribir a alguien que no te ha escrito, abre WhatsApp con el mensaje ya escrito y tú pulsas enviar.
 
+## Protocolo de voz: solo te hace caso a ti
+
+1. Pulsa **HABLAR** (o toca la burbuja) y di **«Lana, inicia registro de voz»**.
+2. Te enseña seis frases; léelas en voz alta. Con eso aprende cómo suena tu voz.
+3. Desde entonces, cada vez que le hablas comprueba primero si eres tú. Si no lo eres, contesta
+   «No reconozco tu voz» y no hace nada. Con el uso va aprendiendo tu voz en más situaciones.
+
+- La comprobación la hace una red neuronal de reconocimiento de hablante (CAM++ de 3D-Speaker, entrenada con
+  VoxCeleb) que corre **dentro del móvil** con sherpa-onnx; el audio no sale del teléfono para esto.
+  Si el móvil no puede usarla (procesador de 32 bits), usa un método clásico menos fino.
+- Para escucharte y comprobar tu voz a la vez, L.A.N.A graba ella misma y le pasa el audio al reconocimiento
+  de voz del móvil: hace falta **Android 13 o superior**. En móviles más antiguos escucha sin comprobar quién habla.
+- En AJUSTES: exigencia (flexible, normal, estricta), repetir o borrar el registro. También vale decir
+  «Lana, borra el registro de voz».
+- No es una cerradura biométrica: una grabación tuya o una voz muy parecida podrían pasar.
+- Pruebas: voces sintéticas (flite) y voces reales de [free-spoken-digit-dataset](https://github.com/Jakobovski/free-spoken-digit-dataset);
+  con la exigencia normal no acepta a ninguna otra persona y te reconoce en las frases que se oyen bien.
+
+## Modo conversación
+
+Al hablar con ella la pantalla cambia: más apagada, el brillo baja a un 60 % y aparece **暴 en una burbuja del
+tamaño de una moneda de 1 euro** (23,25 mm, medida con la densidad real de tu pantalla). Arrástrala con el dedo
+y se queda donde la sueltes (lo recuerda). Tocarla es hablar. Escucha: el anillo sigue tu voz; piensa: un arco gira;
+habla: late; si no te reconoce, se sacude. ✕ o atrás para salir; si no pasa nada en 15 s vuelve sola.
+
 ## Qué puede hacer
 
 Contestar lo que sea (con búsqueda en internet y sus fuentes), leer y mandar correos, leer y responder mensajes, buscar contactos, abrir WhatsApp con un mensaje, marcar un número, ver y apuntar citas, alarmas y temporizadores, abrir apps y webs, buscar en Google/YouTube/mapas, controlar la música y el volumen, la linterna, la ubicación, el estado del móvil… y **recordar** lo que le cuentas de ti (memoria que puedes ver y borrar en AJUSTES).
@@ -35,3 +60,11 @@ En AJUSTES: tu nombre, el modelo (Sonnet 5.5 por defecto; Haiku 5.5 más rápido
 - Aspecto: pantalla LCD apagadita, fondo claro y tinta oscura; reloj de 7 segmentos con los segmentos apagados a la vista.
 - `pruebas/`: el núcleo contra un Claude simulado y el correo contra servidores IMAP/SMTP simulados. La compilación de GitHub las pasa, compila la app, la abre en un Android 14 y publica capturas.
 - Firma: sin más, cada compilación de GitHub firma con una llave distinta, así que para actualizar hay que desinstalar antes (y se pierden la clave y la memoria). Para que las versiones se instalen encima, crea en GitHub (Settings > Secrets and variables > Actions) los secretos `LANA_FIRMA` (un .jks en base64 con el alias `lana`) y `LANA_FIRMA_CLAVE` (su contraseña). Nunca subas el .jks al repositorio.
+
+## Licencias de terceros
+
+- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0): `LICENCIA-sherpa-onnx.txt`. Las clases Java de
+  `com.k2fsa.sherpa.onnx` son copia de su API; las librerías nativas y el modelo se descargan al compilar
+  (`herramientas/red_voz.sh`).
+- Modelo `3dspeaker_speech_campplus_sv_en_voxceleb_16k` de [3D-Speaker](https://github.com/modelscope/3D-Speaker) (Apache 2.0).
+
