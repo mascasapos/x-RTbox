@@ -230,7 +230,11 @@ public class Pantalla extends AccessibilityService {
         List<AccessibilityNodeInfo> todos = new ArrayList<>();
         busca(r, todos, 0);
         StringBuilder b = new StringBuilder();
-        for (AccessibilityNodeInfo n : todos) if (n.getText() != null) b.append(n.getText()).append('|');
+        Rect rc = new Rect();
+        for (AccessibilityNodeInfo n : todos) if (n.getText() != null) {
+            n.getBoundsInScreen(rc);
+            b.append(n.getText()).append('@').append(rc.top).append('|');      // con la posicion: asi se nota si se ha movido
+        }
         return b.toString();
     }
 
@@ -273,7 +277,7 @@ public class Pantalla extends AccessibilityService {
         }
         // si no, lo busca bajando un poco, como harias tu
         DisplayMetrics dm = getResources().getDisplayMetrics();
-        for (int i = 0; mejor == null && i < 5; i++) {
+        for (int i = 0; mejor == null && i < 6; i++) {
             String antes = firma();
             desplaza(true);
             espera(700);
@@ -283,7 +287,16 @@ public class Pantalla extends AccessibilityService {
                 if (firma().equals(antes)) break;     // ya no baja mas
             }
             mejor = encuentra(q);
+            if (mejor == null) {
+                AccessibilityNodeInfo oculto = encuentra(q, false);
+                if (oculto != null) {
+                    oculto.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId());
+                    espera(500);
+                    mejor = encuentra(q);
+                }
+            }
         }
+        Log.i(TAG, "pantalla: pulsar «" + texto + "» " + (mejor != null ? "encontrado" : "no está"));
         if (mejor == null) return "No veo «" + texto + "» en la pantalla.";
         String visto = mejor.getText() != null ? mejor.getText().toString() : String.valueOf(mejor.getContentDescription());
         for (AccessibilityNodeInfo n = mejor; n != null; n = n.getParent()) {
