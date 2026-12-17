@@ -119,6 +119,7 @@ jobs:
         run: |
           ls -la lana-out/capturas || exit 0
           gh release delete lana-capturas --yes --cleanup-tag || true
+          find lana-out/capturas -type f -size 0 -delete
           gh release create lana-capturas lana-out/capturas/* --target "${{ github.sha }}" --prerelease --latest=false \
             --title "L.A.N.A: capturas del emulador" --notes "Capturas de la compilacion de ${{ github.sha }} (rama ${{ github.ref_name }})."
 

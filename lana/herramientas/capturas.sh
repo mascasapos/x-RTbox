@@ -85,18 +85,21 @@ else
   echo "::warning::Sin voces de prueba"
 fi
 
-# --- burbuja flotante encima de otra app (los Ajustes del sistema; en el emulador no hay WhatsApp)
+# --- burbuja flotante encima de otra app (Contactos o el escritorio; en el emulador no hay WhatsApp).
+#     Ojo: los Ajustes del sistema esconden a proposito las burbujas de otras apps, por eso no se usan aqui.
 if [ -f "$V/nicolas-reg1.wav" ]; then
   adb shell appops set com.lana.asistente SYSTEM_ALERT_WINDOW allow || true
   adb shell pm grant com.lana.asistente android.permission.POST_NOTIFICATIONS || true
   flotante() { adb logcat -d -s LANA-voz:I | grep "flotante en" | tail -1 | sed 's/.*flotante en \([0-9]*\) \([0-9]*\).*/\1 \2/'; }
   cuenta() { adb logcat -d -s LANA-voz:I | grep -c "$1"; }
   N0=$(cuenta "comprueba:"); T0=$(cuenta "burbuja: prueba terminada")
+  otra_app() { adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.APP_CONTACTS > /dev/null 2>&1 || adb shell input keyevent 3; }
   adb shell am start -S -W -n com.lana.asistente/.MainActivity --es prueba_flotante dueno
   sleep 5
-  adb shell am start -W -a android.settings.SETTINGS
+  otra_app
   sleep 4
-  adb exec-out screencap -p > "$OUT/13-flotante-sobre-ajustes.png"
+  adb shell dumpsys window windows | grep -E "mCurrentFocus|mFocusedApp" | head -2 | tee "$OUT/delante.txt"
+  adb exec-out screencap -p > "$OUT/13-flotante-sobre-otra-app.png"
   adb shell dumpsys activity services com.lana.asistente | grep -iE "Flotante|isForeground|foregroundServiceType|types=" | head -8 > "$OUT/servicio.txt"
   cat "$OUT/servicio.txt"
   F=$(flotante); echo "burbuja flotante: $F"
@@ -106,6 +109,7 @@ if [ -f "$V/nicolas-reg1.wav" ]; then
     sleep 1
     adb shell dumpsys power | grep -iE "BrightnessOverrideFromWindowManager" > "$OUT/brillo.txt" || true
     cat "$OUT/brillo.txt"
+    adb logcat -d -s LANA-voz:* LANA-oido:* | tail -6
     for k in $(seq 1 15); do [ "$(cuenta "burbuja: prueba terminada")" -gt "$T0" ] && break; sleep 1; done
     sleep 1
     adb exec-out screencap -p > "$OUT/14-flotante-dueno.png"
@@ -118,7 +122,7 @@ if [ -f "$V/nicolas-reg1.wav" ]; then
     # otra persona, hablando desde la burbuja
     adb shell am start -W -n com.lana.asistente/.MainActivity --es prueba_flotante intruso
     sleep 3
-    adb shell am start -W -a android.settings.SETTINGS
+    otra_app
     sleep 4
     H=$(flotante); set -- $H
     adb shell input tap "$1" "$2"
@@ -126,6 +130,7 @@ if [ -f "$V/nicolas-reg1.wav" ]; then
     sleep 1
     adb exec-out screencap -p > "$OUT/16-flotante-intruso.png"
     adb logcat -d -s LANA-voz:I | grep "comprueba:" | tail -n +$((N0+1)) > "$OUT/flotante-voz.txt"
+    [ -s "$OUT/flotante-voz.txt" ] || echo "(sin comprobaciones)" > "$OUT/flotante-voz.txt"
     cat "$OUT/flotante-voz.txt"
     sed -n 1p "$OUT/flotante-voz.txt" | grep -q "ACEPTA" || { echo "::error::La burbuja flotante no ha reconocido al dueno"; FALLOS=1; }
     sed -n 2p "$OUT/flotante-voz.txt" | grep -q "rechaza" || { echo "::error::La burbuja flotante ha aceptado a otra persona"; FALLOS=1; }
