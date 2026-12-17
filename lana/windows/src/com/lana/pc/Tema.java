@@ -21,7 +21,6 @@ import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.font.TextAttribute;
 import java.util.Arrays;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -32,13 +31,16 @@ public final class Tema {
     public static final Color FONDO = new Color(0xD7D5CD), PAPEL = new Color(0xE0DED6), TINTA = new Color(0x2F2F2B),
             TINTA2 = new Color(0x6A6962), FANTASMA = new Color(0xC6C4BB), LINEA = new Color(0x3A3A36), TENUE = new Color(0xBDBBB3);
 
-    private static String cuerpo, etiqueta;
+    private static String cuerpo, etiqueta, rotulo;
 
     private static synchronized void familias() {
         if (cuerpo != null) return;
         Set<String> hay = new HashSet<>(Arrays.asList(GraphicsEnvironment.getLocalGraphicsEnvironment().getAvailableFontFamilyNames()));
         cuerpo = primera(hay, "Segoe UI", "DejaVu Sans", "Dialog");
-        etiqueta = primera(hay, "Bahnschrift SemiBold Condensed", "Bahnschrift Condensed", "Bahnschrift", "Arial Narrow", "DejaVu Sans Condensed", "Segoe UI", "Dialog");
+        // los rotulos grandes (L.A.N.A) en Bahnschrift, de aire industrial; las etiquetas pequenas en una seminegrita que se lea bien
+        // (Java solo ve el estilo normal de Bahnschrift, que es una fuente variable, y en pequeno queda muy fina)
+        rotulo = primera(hay, "Bahnschrift", "DejaVu Sans Condensed", "Segoe UI", "Dialog");
+        etiqueta = primera(hay, "Segoe UI Semibold", "Bahnschrift", "DejaVu Sans Condensed", "Segoe UI", "Dialog");
     }
 
     private static String primera(Set<String> hay, String... f) {
@@ -60,18 +62,13 @@ public final class Tema {
         return StyleContext.getDefaultStyleContext().getFont(cuerpo, Font.BOLD, Math.round(tam)).deriveFont(tam);
     }
 
-    /** Las etiquetas: condensadas, en negrita y con las letras separadas. */
+    /** Las etiquetas: en seminegrita y con las letras separadas. Los rotulos grandes (20 o mas), en Bahnschrift. */
     public static Font etiqueta(float tam, float separacion) {
         familias();
-        boolean ya = etiqueta.contains("SemiBold") || etiqueta.equals("Bahnschrift");
-        Font f = StyleContext.getDefaultStyleContext().getFont(etiqueta, ya ? Font.PLAIN : Font.BOLD, Math.round(tam)).deriveFont(tam);
-        if (etiqueta.equals("Bahnschrift")) {
-            Map<TextAttribute, Object> a = new HashMap<>();
-            a.put(TextAttribute.WEIGHT, TextAttribute.WEIGHT_DEMIBOLD);
-            a.put(TextAttribute.WIDTH, TextAttribute.WIDTH_CONDENSED);
-            f = f.deriveFont(a);
-        }
-        if (separacion != 0) f = f.deriveFont(Map.of(TextAttribute.TRACKING, separacion));
+        String fam = tam >= 20 ? rotulo : etiqueta;
+        boolean yaGruesa = fam.contains("Semibold") || (tam >= 20 && fam.equals("Bahnschrift"));
+        Font f = StyleContext.getDefaultStyleContext().getFont(fam, yaGruesa ? Font.PLAIN : Font.BOLD, Math.round(tam)).deriveFont(tam);
+        if (separacion != 0) f = f.deriveFont(Map.of(TextAttribute.TRACKING, fam.contains("Segoe") ? separacion * 0.8f : separacion));
         return f;
     }
 

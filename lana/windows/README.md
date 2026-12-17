@@ -5,7 +5,7 @@ La misma L.A.N.A del móvil, en el PC: la pantalla LCD apagadita (fondo claro, t
 de una moneda de 1 euro, la burbuja flotante encima de todas las ventanas, el cerebro sin IA con archivo de todo lo
 hablado, y Groq (gratis) para lo complicado, con Nemotron de NVIDIA de reserva y Claude opcional.
 
-**Descarga:** https://github.com/mascasapos/x-rtbox/releases/download/lana-windows/LANA-Windows.zip
+**Descarga:** https://github.com/mascasapos/x-RTbox/releases/download/lana-windows/LANA-Windows.zip
 (descomprime y abre `LANA\LANA.exe`) o el instalador `LANA-Windows.msi` de la misma versión.
 Instrucciones para el usuario: [LEEME.txt](LEEME.txt).
 

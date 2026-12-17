@@ -25,7 +25,7 @@ public final class Dictado {
     public static final String NOMBRE = "sherpa-onnx-nemo-canary-180m-flash-en-es-de-fr-int8";
     public static final String URL_MODELO = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + NOMBRE + ".tar.bz2";
     /** El mismo modelo en un .zip (se abre con Java, sin depender del tar de Windows), publicado junto a L.A.N.A para Windows. */
-    public static final String URL_ZIP = "https://github.com/mascasapos/x-rtbox/releases/download/lana-windows/voz-a-texto-canary.zip";
+    public static final String URL_ZIP = "https://github.com/mascasapos/x-RTbox/releases/download/lana-windows/voz-a-texto-canary.zip";
 
     public interface Progreso {
         void va(long hecho, long total, String que);
