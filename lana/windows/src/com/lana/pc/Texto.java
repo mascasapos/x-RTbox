@@ -28,9 +28,14 @@ public class Texto extends JTextArea implements Alto {
         setSelectedTextColor(Tema.FONDO);
         setCaretColor(new Color(0, 0, 0, 0));
         setFocusable(true);
-        getCaret().setVisible(false);
-        if (getCaret() instanceof javax.swing.text.DefaultCaret)       // que no mueva la vista al cambiar el texto
-            ((javax.swing.text.DefaultCaret) getCaret()).setUpdatePolicy(javax.swing.text.DefaultCaret.NEVER_UPDATE);
+        javax.swing.text.DefaultCaret cursor = new javax.swing.text.DefaultCaret() {
+            @Override
+            public void paint(java.awt.Graphics g) {
+                // sin cursor: es texto para leer (se puede seleccionar y copiar)
+            }
+        };
+        cursor.setUpdatePolicy(javax.swing.text.DefaultCaret.NEVER_UPDATE);     // que no mueva la vista al cambiar el texto
+        setCaret(cursor);
         setText(t);
         addMouseListener(new MouseAdapter() {
             @Override

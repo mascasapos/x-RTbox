@@ -52,7 +52,7 @@ public final class AccesosPC {
 
     public static String descripcion(String id) {
         switch (id) {
-            case MICROFONO: return "Escucharte cuando pulsas HABLAR o tocas mi burbuja, para que me pidas las cosas de palabra.";
+            case MICROFONO: return "Escucharte cuando pulsas HABLAR (o F2) o haces clic en mi burbuja, para que me pidas las cosas de palabra.";
             case DICTADO: return "Pasar tu voz a texto aquí, en el PC, sin internet y gratis (Canary de NVIDIA). Hay que descargar el modelo una vez: unos 150 MB (ocupa 200 MB).";
             case BURBUJA: return "Mi burbuja flotando encima de todas las ventanas, para hablarme mientras usas otras apps. Sigo funcionando en segundo plano (junto al reloj de Windows).";
             case GROQ: return "Mi cerebro gratis para lo complicado: Groq, con una clave gratuita (sin tarjeta). Lo sencillo lo sigo haciendo yo sola; solo lo complicado se manda a Groq.";
