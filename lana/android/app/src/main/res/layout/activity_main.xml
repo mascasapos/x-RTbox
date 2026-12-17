@@ -1,0 +1,215 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/fondo"
+    android:orientation="vertical"
+    android:paddingLeft="14dp"
+    android:paddingTop="10dp"
+    android:paddingRight="14dp"
+    android:paddingBottom="10dp">
+
+    <!-- cabecera: nombre y reloj -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                style="@style/Etiqueta"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="個人助手 · ASISTENTE"
+                android:textColor="@color/tinta2"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/titulo"
+                style="@style/Etiqueta"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:letterSpacing="0.18"
+                android:text="L.A.N.A"
+                android:textSize="34sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="end"
+            android:orientation="vertical">
+
+            <com.lana.asistente.Reloj7
+                android:id="@+id/reloj"
+                android:layout_width="150dp"
+                android:layout_height="50dp" />
+
+            <TextView
+                android:id="@+id/fecha"
+                style="@style/Etiqueta"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="JUE 17 DIC"
+                android:textColor="@color/tinta2"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1.5dp"
+        android:layout_marginTop="10dp"
+        android:background="@color/linea" />
+
+    <!-- estados -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/estEspera"
+            style="@style/Etiqueta"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="待機\nESPERA" />
+
+        <TextView
+            android:id="@+id/estEscucha"
+            style="@style/Etiqueta"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="聴取\nESCUCHA" />
+
+        <TextView
+            android:id="@+id/estPiensa"
+            style="@style/Etiqueta"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="思考\nPIENSA" />
+
+        <TextView
+            android:id="@+id/estHabla"
+            style="@style/Etiqueta"
+            android:layout_width="0dp"
+            android:layout_height="42dp"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="発話\nHABLA" />
+    </LinearLayout>
+
+    <!-- conversacion -->
+    <ScrollView
+        android:id="@+id/scroll"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="8dp"
+        android:layout_weight="1"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:id="@+id/conv"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingBottom="8dp" />
+    </ScrollView>
+
+    <!-- accesos y ajustes -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/btnAccesos"
+            style="@style/Boton"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:minHeight="38dp"
+            android:text="接続 ACCESOS 0/7"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/btnAjustes"
+            style="@style/Boton"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:layout_marginStart="6dp"
+            android:minHeight="38dp"
+            android:text="設定 AJUSTES"
+            android:textSize="12sp" />
+
+        <com.lana.asistente.Rayas
+            android:layout_width="0dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1" />
+    </LinearLayout>
+
+    <!-- escribir o hablar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="bottom"
+        android:orientation="horizontal">
+
+        <EditText
+            android:id="@+id/entrada"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@drawable/campo"
+            android:hint="Pídeme algo…"
+            android:imeOptions="actionSend"
+            android:inputType="textCapSentences|textMultiLine"
+            android:maxLines="4"
+            android:minHeight="48dp"
+            android:paddingLeft="10dp"
+            android:paddingTop="8dp"
+            android:paddingRight="10dp"
+            android:paddingBottom="8dp"
+            android:textColor="@color/tinta"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/btnVoz"
+            style="@style/Boton"
+            android:layout_width="64dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="6dp"
+            android:text="音声\nHABLAR"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/btnEnviar"
+            style="@style/BotonLleno"
+            android:layout_width="72dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="6dp"
+            android:text="送信\nENVIAR"
+            android:textSize="11sp" />
+    </LinearLayout>
+</LinearLayout>

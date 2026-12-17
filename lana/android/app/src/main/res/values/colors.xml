@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pantalla LCD apagadita, al reves que la foto: fondo claro y tinta oscura, los dos sin brillo -->
+    <color name="fondo">#FFD7D5CD</color>
+    <color name="papel">#FFE0DED6</color>
+    <color name="tinta">#FF2F2F2B</color>
+    <color name="tinta2">#FF6A6962</color>
+    <color name="fantasma">#FFC6C4BB</color>
+    <color name="linea">#FF3A3A36</color>
+</resources>

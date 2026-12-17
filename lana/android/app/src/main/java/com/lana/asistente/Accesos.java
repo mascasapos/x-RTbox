@@ -1,0 +1,106 @@
+package com.lana.asistente;
+
+import android.Manifest;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.provider.Settings;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/** Los accesos que L.A.N.A puede pedir: que son, como se comprueban y que permisos de Android llevan. */
+public final class Accesos {
+
+    public static final String CLAUDE = "claude", CORREO = "correo", MENSAJES = "mensajes", CONTACTOS = "contactos",
+            CALENDARIO = "calendario", UBICACION = "ubicacion", MICROFONO = "microfono";
+
+    /** En el orden en que salen en la pantalla. */
+    public static final String[] TODOS = {CLAUDE, MICROFONO, CORREO, MENSAJES, CONTACTOS, CALENDARIO, UBICACION};
+
+    private Accesos() {
+    }
+
+    public static String nombre(String id) {
+        switch (id) {
+            case CLAUDE: return "CLAUDE";
+            case CORREO: return "CORREO";
+            case MENSAJES: return "MENSAJES";
+            case CONTACTOS: return "CONTACTOS";
+            case CALENDARIO: return "CALENDARIO";
+            case UBICACION: return "UBICACIÓN";
+            case MICROFONO: return "MICRÓFONO";
+            default: return id.toUpperCase();
+        }
+    }
+
+    public static String japones(String id) {
+        switch (id) {
+            case CLAUDE: return "頭脳";
+            case CORREO: return "メール";
+            case MENSAJES: return "伝言";
+            case CONTACTOS: return "連絡先";
+            case CALENDARIO: return "予定";
+            case UBICACION: return "位置";
+            case MICROFONO: return "音声";
+            default: return "";
+        }
+    }
+
+    public static String descripcion(String id) {
+        switch (id) {
+            case CLAUDE: return "Mi cerebro. Con tu clave de la API de Claude pienso y te contesto. Lo que me dices se manda a Claude para responderte.";
+            case CORREO: return "Leer tus últimos correos y mandar los que me pidas (siempre te enseño el correo antes de mandarlo). Con tu dirección y una contraseña de aplicación.";
+            case MENSAJES: return "Leer los mensajes que te llegan como notificación (WhatsApp, Telegram, SMS, Instagram...) y responderlos desde la notificación, con tu confirmación.";
+            case CONTACTOS: return "Buscar a tus contactos para llamar, escribir por WhatsApp o mandar correos por su nombre.";
+            case CALENDARIO: return "Ver tus próximos eventos y apuntarte citas.";
+            case UBICACION: return "Saber en qué ciudad estás (para el tiempo, sitios cercanos...).";
+            case MICROFONO: return "Escucharte cuando pulsas HABLAR, para que me pidas las cosas de palabra.";
+            default: return "";
+        }
+    }
+
+    public static String[] permisos(String id) {
+        switch (id) {
+            case CONTACTOS: return new String[]{Manifest.permission.READ_CONTACTS};
+            case CALENDARIO: return new String[]{Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR};
+            case UBICACION: return new String[]{Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION};
+            case MICROFONO: return new String[]{Manifest.permission.RECORD_AUDIO};
+            default: return new String[0];
+        }
+    }
+
+    public static boolean tiene(Context c, String id) {
+        switch (id) {
+            case CLAUDE: return Caja.hay(c, "claude");
+            case CORREO: return Caja.hay(c, "correo_email") && Caja.hay(c, "correo_clave");
+            case MENSAJES: return avisosActivos(c);
+            case UBICACION: return c.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+            default:
+                for (String p : permisos(id)) if (c.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return false;
+                return true;
+        }
+    }
+
+    public static boolean avisosActivos(Context c) {
+        String s = Settings.Secure.getString(c.getContentResolver(), "enabled_notification_listeners");
+        if (s == null) return false;
+        String yo = new ComponentName(c, Avisos.class).flattenToString();
+        for (String x : s.split(":")) if (x.equals(yo)) return true;
+        return false;
+    }
+
+    public static int concedidos(Context c) {
+        int n = 0;
+        for (String id : TODOS) if (tiene(c, id)) n++;
+        return n;
+    }
+
+    /** Frase para las instrucciones de L.A.N.A. */
+    public static String resumen(Context c) {
+        List<String> si = new ArrayList<>(), no = new ArrayList<>();
+        for (String id : Agente.ACCESOS) (tiene(c, id) ? si : no).add(id);
+        return "Accesos concedidos: " + (si.isEmpty() ? "ninguno" : String.join(", ", si)) + ". Sin conceder: "
+                + (no.isEmpty() ? "ninguno" : String.join(", ", no)) + ".";
+    }
+}

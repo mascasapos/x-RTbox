@@ -9,6 +9,8 @@ on:
     paths-ignore:
       - 'iachibi/**'
       - '.github/workflows/iachibi.yml'
+      - 'lana/**'
+      - '.github/workflows/lana.yml'
 
 jobs:
   qemu:

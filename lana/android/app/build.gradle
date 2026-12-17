@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.lana.asistente'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.lana.asistente'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+
+    // Firma: si en GitHub existen los secretos LANA_FIRMA (el .jks en base64) y LANA_FIRMA_CLAVE, cada version
+    // se firma igual y se instala encima de la anterior. Sin ellos se usa la firma de depuracion de la compilacion.
+    def firma = System.getenv('LANA_FIRMA_FICHERO')
+    signingConfigs {
+        if (firma) {
+            lana {
+                storeFile file(firma)
+                storePassword System.getenv('LANA_FIRMA_CLAVE')
+                keyAlias 'lana'
+                keyPassword System.getenv('LANA_FIRMA_CLAVE')
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            if (firma) signingConfig signingConfigs.lana
+        }
+        release {
+            minifyEnabled false
+            signingConfig firma ? signingConfigs.lana : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+        encoding 'UTF-8'
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}

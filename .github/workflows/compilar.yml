@@ -8,6 +8,8 @@ on:
     paths-ignore:   # iachibi tiene su propia compilacion
       - 'iachibi/**'
       - '.github/workflows/iachibi.yml'
+      - 'lana/**'
+      - '.github/workflows/lana.yml'
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Tema" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorBackground">@color/fondo</item>
+        <item name="android:windowBackground">@color/fondo</item>
+        <item name="android:colorAccent">@color/tinta</item>
+        <item name="android:colorPrimary">@color/tinta</item>
+        <item name="android:colorPrimaryDark">@color/fondo</item>
+        <item name="android:statusBarColor">@color/fondo</item>
+        <item name="android:navigationBarColor">@color/fondo</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:textColor">@color/tinta</item>
+        <item name="android:textColorPrimary">@color/tinta</item>
+        <item name="android:textColorSecondary">@color/tinta2</item>
+        <item name="android:textColorHint">@color/tinta2</item>
+        <item name="android:alertDialogTheme">@style/Dialogo</item>
+    </style>
+
+    <style name="Dialogo" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">@color/tinta</item>
+        <item name="android:colorBackground">@color/fondo</item>
+        <item name="android:textColor">@color/tinta</item>
+        <item name="android:textColorPrimary">@color/tinta</item>
+        <item name="android:windowBackground">@drawable/caja</item>
+    </style>
+
+    <style name="Etiqueta">
+        <item name="android:fontFamily">sans-serif-condensed</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textColor">@color/tinta</item>
+        <item name="android:letterSpacing">0.12</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+
+    <style name="Boton" parent="Etiqueta">
+        <item name="android:background">@drawable/boton</item>
+        <item name="android:gravity">center</item>
+        <item name="android:minHeight">44dp</item>
+        <item name="android:paddingLeft">12dp</item>
+        <item name="android:paddingRight">12dp</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
+    <style name="BotonLleno" parent="Boton">
+        <item name="android:background">@drawable/boton_lleno</item>
+        <item name="android:textColor">@color/fondo</item>
+    </style>
+</resources>
