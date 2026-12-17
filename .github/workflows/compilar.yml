@@ -5,6 +5,9 @@ name: Compilar X-RTbox
 
 on:
   push:
+    paths-ignore:   # iachibi tiene su propia compilacion
+      - 'iachibi/**'
+      - '.github/workflows/iachibi.yml'
   workflow_dispatch:
 
 permissions:

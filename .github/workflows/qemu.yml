@@ -6,6 +6,9 @@ on:
   workflow_dispatch:
   push:
     branches: ['prueba-**']
+    paths-ignore:
+      - 'iachibi/**'
+      - '.github/workflows/iachibi.yml'
 
 jobs:
   qemu:
