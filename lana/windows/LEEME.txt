@@ -1,0 +1,53 @@
+﻿L.A.N.A PARA WINDOWS 10 Y 11
+============================
+
+Abrir
+-----
+1. Descomprime LANA-Windows.zip donde quieras (por ejemplo en Documentos).
+2. Entra en la carpeta LANA y abre LANA.exe.
+3. La primera vez Windows puede avisar ("Windows protegió su PC"), porque el programa
+   no está firmado: pulsa "Más información" y luego "Ejecutar de todas formas".
+
+Si prefieres instalarla (acceso en el menú Inicio y en el escritorio), usa LANA-Windows.msi:
+se instala solo para tu usuario y no pide permisos de administrador.
+
+Primera vez
+-----------
+- Pulsa HABLAR (o F2) y concede el MICRÓFONO y la VOZ A TEXTO (se descarga una vez, unos 150 MB;
+  después funciona sin internet).
+- Di «Lana, inicia registro de voz» y lee las seis frases: a partir de ahí solo te hace caso a ti.
+- Sin ninguna IA hace lo sencillo: alarmas, temporizadores, volumen, música, abrir apps y páginas,
+  buscar en internet, WhatsApp (te lo deja escrito), el correo, la hora, la batería, recordar cosas
+  y buscar en todo lo que habéis hablado.
+- Cuando algo se complique te pedirá unirse a Groq (gratis, sin tarjeta). Nemotron de NVIDIA es la
+  reserva; Claude es opcional y de pago.
+
+Para que hable en español
+-------------------------
+L.A.N.A usa las voces de Windows. Si habla con acento inglés, añade una voz en español:
+Configuración > Hora e idioma > Voz > Agregar voces > Español (España). Luego ciérrala y ábrela.
+
+Micrófono
+---------
+Si no te oye: Configuración > Privacidad y seguridad > Micrófono > activa "Permitir que las
+aplicaciones de escritorio accedan al micrófono".
+
+En segundo plano
+----------------
+Al cerrar la ventana sigue funcionando junto al reloj de Windows (icono 暴). En AJUSTES puedes
+activar la burbuja flotante (encima de todas las ventanas, arrástrala donde quieras) y que arranque
+con Windows. Para salir del todo: clic derecho en el icono junto al reloj > Salir.
+
+Tus datos
+---------
+Todo se guarda en tu PC, en %APPDATA%\LANA. Las claves (Groq, NVIDIA, Claude, correo) y tu
+huella de voz van cifradas y protegidas por tu cuenta de Windows.
+
+Lo que solo hace en el móvil
+----------------------------
+Leer y contestar tus mensajes de WhatsApp u otras apps, llamar, la linterna, tus contactos y tu agenda.
+
+Créditos
+--------
+Voz a texto: NVIDIA Canary 180M Flash (CC-BY-4.0). Huella de voz: 3D-Speaker CAM++.
+Motor: sherpa-onnx (Apache 2.0) y ONNX Runtime (MIT).

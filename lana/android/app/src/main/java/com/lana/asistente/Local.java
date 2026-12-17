@@ -208,6 +208,11 @@ public final class Local {
             "Soy L.A.N.A, tu asistente. Lo sencillo lo hago yo sola en el móvil y sin gastar nada; cuando algo se complica, pido ayuda a una IA gratuita.",
     };
 
+    /** Donde vive (para presentarse): "el móvil" o "el PC". */
+    public String aparato = "el móvil";
+    /** Lo que sabe hacer sin IA en este aparato. */
+    public String ayuda = AYUDA;
+
     static final String AYUDA = "Sin ninguna IA puedo: poner alarmas y temporizadores, encender la linterna, cambiar el volumen, controlar la música, "
             + "llamar, abrir apps, escribir por WhatsApp, leerte los mensajes, el correo y la agenda, decirte la hora y la batería, "
             + "recordar lo que me cuentes y buscar en todo lo que hemos hablado. Para lo complicado me uno a Groq, que es gratis.";
@@ -336,7 +341,7 @@ public final class Local {
             Calendar c = Calendar.getInstance(ES);
             c.setTimeInMillis(ahora);
             int h = c.get(Calendar.HOUR_OF_DAY), mi = c.get(Calendar.MINUTE);
-            return Plan.dice((h == 1 || h == 13 ? "Es la " : "Son las ") + String.format(ES, "%d:%02d", h, mi) + ".");
+            return Plan.dice((h == 1 ? "Es la " : "Son las ") + String.format(ES, "%d:%02d", h, mi) + ".");
         }
         if (n.matches(".* (que dia es|a que dia estamos|a cuanto estamos|que fecha es|en que dia estamos|que dia es hoy|a que estamos|que dia de la semana es) .*") && corta(n, 8))
             return Plan.dice("Hoy es " + new SimpleDateFormat("EEEE d 'de' MMMM", ES).format(new Date(ahora)) + ".");
@@ -486,9 +491,9 @@ public final class Local {
             return Plan.dice(elige("De nada.", "A ti.", "Para eso estoy.", "Nada, cuando quieras."));
         if (n.matches("^ (adios|hasta luego|hasta manana|nos vemos|chao|chau|hasta otra|me voy|buenas noches lana)( lana)? $"))
             return Plan.dice(elige("Hasta luego" + nombre + ".", "Nos vemos.", "Hasta luego, aquí estaré."));
-        if (n.matches(".* (quien eres|como te llamas|que eres|presentate) .*") && corta(n, 6)) return Plan.dice(PRESENTACION[0]);
+        if (n.matches(".* (quien eres|como te llamas|que eres|presentate) .*") && corta(n, 6)) return Plan.dice(PRESENTACION[0].replace("el móvil", aparato));
         if (n.matches(".* (que sabes hacer|que puedes hacer|que haces|para que sirves|ayuda|ayudame con la app|que cosas haces|comandos) .*") && corta(n, 7))
-            return Plan.dice(AYUDA);
+            return Plan.dice(ayuda);
         if (n.matches(".* (te quiero|eres la mejor|buen trabajo|bien hecho|eres genial|que lista) .*") && corta(n, 6))
             return Plan.dice(elige("Gracias. Para eso estoy.", "Me alegra serte útil."));
         if (n.matches(".* (chiste|algo gracioso|hazme reir) .*") && corta(n, 7)) return Plan.dice(elige(CHISTES));

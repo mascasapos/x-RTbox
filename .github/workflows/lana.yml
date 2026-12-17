@@ -6,6 +6,7 @@ on:
   push:
     paths:
       - 'lana/**'
+      - '!lana/windows/**'      # L.A.N.A para Windows tiene su propia compilacion
       - '.github/workflows/lana.yml'
   workflow_dispatch:
 
