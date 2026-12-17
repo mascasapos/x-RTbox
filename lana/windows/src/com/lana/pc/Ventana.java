@@ -63,6 +63,8 @@ public final class Ventana extends JFrame implements HerramientasPC.Puente, VozP
     private final OidoPC oido;
     private final List<String[]> pantalla;
     boolean demo;
+    /** Minimizada un momento para sacar una captura de la pantalla. */
+    boolean minimizadaPorCaptura;
     private boolean escuchando;
     /** Lo llama Lana: cerrar la ventana la esconde junto al reloj. */
     Runnable alCerrar = () -> System.exit(0);

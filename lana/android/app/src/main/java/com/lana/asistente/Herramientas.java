@@ -49,6 +49,12 @@ public class Herramientas implements Agente.Ejecutor {
 
         /** Abre otra app; false si no hay ninguna para eso. */
         boolean abre(Intent i);
+
+        /** Modo burbuja: true para flotar encima de las apps (pide lo que falte), false para quitarla. Devuelve si lo ha hecho. */
+        boolean flota(boolean activar);
+
+        /** Esconde un momento (o vuelve a mostrar) la burbuja y su bocadillo, para que no salgan en la captura. */
+        void escondeBurbuja(boolean esconder);
     }
 
     private static final String SIN_APP = "No hay ninguna app en el móvil que pueda hacer eso.";
@@ -72,6 +78,9 @@ public class Herramientas implements Agente.Ejecutor {
     public void archivo(Archivo a) {
         archivo = a;
     }
+
+    /** Quien mira las capturas (una IA con vision), o null. */
+    public volatile Vista.Ojos ojos;
 
     private boolean asegura(String acceso, String motivo) {
         if (Accesos.tiene(ctx, acceso)) return true;
@@ -130,6 +139,16 @@ public class Herramientas implements Agente.Ejecutor {
                 return "Temporizador de " + (s >= 60 ? (s / 60) + " min " + (s % 60 > 0 ? (s % 60) + " s" : "") : s + " s").trim() + " en marcha.";
             }
             case "abrir": return abre(t(e, "que"));
+            case "modo_burbuja": return burbuja(e);
+            case "ver_pantalla": return verPantalla(t(e, "pregunta"), Json.si(e, "captura", false));
+            case "usar_pantalla": {
+                if (!asegura(Accesos.PANTALLA, "Para moverme por el móvil como me pides.")) return sinAcceso(Accesos.PANTALLA);
+                Pantalla p = esperaPantalla();
+                if (p == null) return "El servicio de la pantalla no está en marcha: apágalo y vuelve a encenderlo en Ajustes > Accesibilidad > L.A.N.A.";
+                String accion = t(e, "accion");
+                if (accion.equals("escribir") && t(e, "texto").isEmpty()) return "¿Qué escribo?";
+                return p.accion(accion, t(e, "texto"));
+            }
             case "buscar_en": {
                 String q = Uri.encode(t(e, "consulta"));
                 String d = t(e, "donde");
@@ -402,6 +421,74 @@ public class Herramientas implements Agente.Ejecutor {
         if (i == null) return "Esa app no se puede abrir.";
         if (!puente.abre(i)) return "No se ha podido abrir.";
         return "Abierta " + mejor.loadLabel(pm) + ".";
+    }
+
+    // ---------------- modo burbuja ----------------
+    private String burbuja(Map<String, Object> e) {
+        boolean activar = Json.si(e, "activar", true);
+        if (!activar) {
+            puente.flota(false);
+            return "Burbuja quitada: ya no floto encima de las apps.";
+        }
+        if (!puente.flota(true))
+            return "No me he podido poner en burbuja: hace falta que me dejes «Mostrar sobre otras apps» y el micrófono.";
+        String app = t(e, "abrir"), r = "Hecho: ya estoy en modo burbuja, flotando encima de tus apps. Tócame para hablarme y arrástrame donde quieras.";
+        if (!app.isEmpty()) {
+            String a = abre(app);
+            if (!a.startsWith("Abiert")) r += " " + a;
+            else r = "Hecho: floto encima de " + a.replaceFirst("^Abiert[ao]s? ", "").replaceAll("\\.$", "") + ". Tócame para hablarme.";
+        } else puente.abre(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME));
+        return r;
+    }
+
+    // ---------------- ver la pantalla ----------------
+    /** El servicio tarda un poco en conectarse justo despues de activarlo. */
+    private static Pantalla esperaPantalla() {
+        for (int i = 0; i < 30 && Pantalla.activa == null; i++) {
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException x) {
+                break;
+            }
+        }
+        return Pantalla.activa;
+    }
+
+    private String verPantalla(String pregunta, boolean captura) {
+        if (!asegura(Accesos.PANTALLA, "Para ver lo que hay en tu pantalla.")) return sinAcceso(Accesos.PANTALLA);
+        Pantalla p = esperaPantalla();
+        if (p == null) return "El servicio de la pantalla no está en marcha: apágalo y vuelve a encenderlo en Ajustes > Accesibilidad > L.A.N.A.";
+        String texto = p.lee();
+        if (texto == null) return "Ahora mismo no puedo ver la pantalla.";
+        StringBuilder b = new StringBuilder(texto);
+        if (texto.contains("(es mi propia pantalla)"))
+            b.append("\n(Nota: delante está la pantalla de L.A.N.A. Para que mire otra app, que la abra y me hable desde la burbuja flotante.)");
+        int lineas = texto.split("\n").length;
+        String q = pregunta.toLowerCase(ES);
+        boolean ver = captura || lineas < 6 || q.matches(".*(foto|imagen|imágen|dibujo|color|ves|aspecto|gráfic|grafic|mapa|cara|qué se ve|que se ve|captura).*");
+        if (ver && !"leer".equals(pregunta)) {
+            Vista.Ojos o = ojos;
+            if (o == null) b.append("\n(No he mirado la imagen: para eso necesito un cerebro que vea, como Groq.)");
+            else {
+                puente.escondeBurbuja(true);
+                byte[] jpeg;
+                try {
+                    Thread.sleep(250);
+                    jpeg = p.captura();
+                } catch (InterruptedException x) {
+                    jpeg = null;
+                } finally {
+                    puente.escondeBurbuja(false);
+                }
+                if (jpeg == null) b.append("\n(No he podido sacar la captura: hace falta Android 11 o más.)");
+                else try {
+                    b.append("\nLO QUE SE VE EN LA CAPTURA: ").append(o.mira(jpeg, pregunta));
+                } catch (Exception x) {
+                    b.append("\n(No he podido analizar la imagen: ").append(x.getMessage()).append(")");
+                }
+            }
+        }
+        return b.toString();
     }
 
     private String musica(String accion) {

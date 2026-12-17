@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- L.A.N.A ve la pantalla y se mueve por el movil solo cuando se lo pides (acceso «pantalla»).
+     Recibe los avisos de cambios solo para que Android le mantenga al dia lo que hay en pantalla (no hace nada con ellos). -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows|flagIncludeNotImportantViews|flagReportViewIds"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
+    android:description="@string/pantalla_descripcion"
+    android:notificationTimeout="500"
+    android:summary="@string/pantalla_resumen" />

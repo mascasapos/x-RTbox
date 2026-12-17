@@ -29,7 +29,7 @@ jobs:
         run: |
           S=lana/android/app/src/main/java/com/lana/asistente
           mkdir -p build/pruebas
-          javac -nowarn -encoding UTF-8 -d build/pruebas $S/Json.java $S/Claude.java $S/Agente.java $S/Correo.java $S/Huella.java $S/VozNeuronal.java $S/Ordenes.java $S/Archivo.java $S/Local.java $S/Nube.java \
+          javac -nowarn -encoding UTF-8 -d build/pruebas $S/Json.java $S/Claude.java $S/Agente.java $S/Correo.java $S/Huella.java $S/VozNeuronal.java $S/Ordenes.java $S/Archivo.java $S/Local.java $S/Nube.java $S/Vista.java \
             lana/android/app/src/main/java/com/k2fsa/sherpa/onnx/*.java lana/pruebas/*.java
           java -Dfile.encoding=UTF-8 -cp build/pruebas NucleoTest
           java -Dfile.encoding=UTF-8 -cp build/pruebas CorreoTest

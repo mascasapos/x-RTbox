@@ -148,6 +148,48 @@ if [ -f "$V/nicolas-reg1.wav" ]; then
   grep -q "burbuja flotante en marcha" <(adb logcat -d -s LANA-voz:I) || { echo "::error::El servicio de la burbuja no ha arrancado"; FALLOS=1; }
 fi
 
+# --- «ponte en modo burbuja» por orden: se pone a flotar y se va a segundo plano (antes decia que no podia)
+adb shell appops set com.lana.asistente SYSTEM_ALERT_WINDOW allow || true
+adb shell pm grant com.lana.asistente android.permission.RECORD_AUDIO || true
+adb shell pm grant com.lana.asistente android.permission.POST_NOTIFICATIONS || true
+servicio() { adb shell dumpsys activity services com.lana.asistente/.Flotante | grep -c "ServiceRecord"; }
+adb shell am start -W -n com.lana.asistente/.MainActivity --es orden "'quita la burbuja'" > /dev/null
+sleep 6
+echo "servicio tras «quita la burbuja»: $(servicio)"
+adb shell am start -W -n com.lana.asistente/.MainActivity --es orden "'Lana, quiero verte en modo burbuja por la pantalla'" > /dev/null
+sleep 8
+adb shell dumpsys window | grep -E "mCurrentFocus" | head -1 > "$OUT/burbuja-orden.txt"
+S=$(servicio); echo "servicio de la burbuja: $S" >> "$OUT/burbuja-orden.txt"
+adb logcat -d -s LANA-voz:I | grep "responde:" | tail -2 >> "$OUT/burbuja-orden.txt"
+cat "$OUT/burbuja-orden.txt"
+adb exec-out screencap -p > "$OUT/17-modo-burbuja.png"
+grep -q "modo_burbuja" "$OUT/burbuja-orden.txt" || { echo "::error::«quiero verte en modo burbuja» no pone la burbuja"; FALLOS=1; }
+[ "${S:-0}" -ge 1 ] || { echo "::error::El modo burbuja no arranca el servicio"; FALLOS=1; }
+head -1 "$OUT/burbuja-orden.txt" | grep -q "com.lana.asistente" && { echo "::error::El modo burbuja no se va a segundo plano"; FALLOS=1; }
+
+# --- ver la pantalla y moverse por el movil (servicio de accesibilidad «pantalla»), sobre los Ajustes del sistema
+adb shell settings put secure enabled_accessibility_services com.lana.asistente/com.lana.asistente.Pantalla
+adb shell settings put secure accessibility_enabled 1
+for k in $(seq 1 15); do adb logcat -d -s LANA-voz:I | grep -q "servicio de accesibilidad conectado" && break; sleep 1; done
+adb shell am start -W -a android.settings.SETTINGS > /dev/null
+sleep 3
+adb shell am start -W -n com.lana.asistente/.MainActivity --es prueba_pantalla "'leer;pulsar:Battery;leer;atras;bajar;leer;pulsar:Display;leer;captura;atras'" > /dev/null
+for k in $(seq 1 30); do adb logcat -d -s LANA-voz:I | grep -q "pantalla prueba pulsar:Battery" && break; sleep 1; done
+sleep 2
+adb exec-out screencap -p > "$OUT/18-pantalla-pulsada.png"
+for k in $(seq 1 40); do adb logcat -d -s LANA-voz:I | grep -q "pantalla prueba terminada" && break; sleep 1; done
+adb logcat -d -s LANA-voz:* | grep "pantalla" | cut -c1-600 > "$OUT/pantalla.txt"
+cat "$OUT/pantalla.txt"
+grep "prueba leer" "$OUT/pantalla.txt" | head -1 | grep -qE "Battery|Display|Network|Bater|Pantalla" || { echo "::error::No lee la pantalla de Ajustes"; FALLOS=1; }
+grep -q "prueba pulsar:Battery -> Pulsado" "$OUT/pantalla.txt" || { echo "::error::No pulsa «Battery»"; FALLOS=1; }
+grep "prueba leer" "$OUT/pantalla.txt" | sed -n 2p | grep -qiE "Battery usage|Battery Saver|Adaptive|percentage|Bater" || { echo "::error::Tras pulsar no ve la pantalla nueva"; FALLOS=1; }
+L1=$(grep "prueba leer" "$OUT/pantalla.txt" | sed -n 1p | cut -d'>' -f2-); L3=$(grep "prueba leer" "$OUT/pantalla.txt" | sed -n 3p | cut -d'>' -f2-)
+[ "$L1" != "$L3" ] || { echo "::error::«baja la pantalla» no mueve la pantalla"; FALLOS=1; }
+grep -q "prueba pulsar:Display -> Pulsado" "$OUT/pantalla.txt" || echo "::warning::No encuentra «Display» bajando"
+grep "prueba leer" "$OUT/pantalla.txt" | sed -n 4p | grep -qiE "Brightness|Dark theme|Screen timeout" || echo "::warning::Tras bajar y pulsar «Display» no ve sus ajustes"
+grep -qE "prueba captura -> captura de [0-9]{5,} bytes" "$OUT/pantalla.txt" || echo "::warning::Sin captura de pantalla"
+grep -q "prueba atras -> Atr" "$OUT/pantalla.txt" || { echo "::error::No va atrás"; FALLOS=1; }
+
 adb logcat -d > "$OUT/logcat.txt"
 if grep -E "FATAL EXCEPTION|AndroidRuntime: Process: com.lana" "$OUT/logcat.txt" > "$OUT/errores.txt"; then
   echo "::error::L.A.N.A se ha cerrado en el emulador"

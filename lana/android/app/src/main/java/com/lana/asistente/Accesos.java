@@ -13,10 +13,10 @@ import java.util.List;
 public final class Accesos {
 
     public static final String CLAUDE = "claude", CORREO = "correo", MENSAJES = "mensajes", CONTACTOS = "contactos",
-            CALENDARIO = "calendario", UBICACION = "ubicacion", MICROFONO = "microfono", FLOTAR = "flotar", GROQ = "groq", NVIDIA = "nvidia";
+            CALENDARIO = "calendario", UBICACION = "ubicacion", MICROFONO = "microfono", FLOTAR = "flotar", GROQ = "groq", NVIDIA = "nvidia", PANTALLA = "pantalla";
 
     /** En el orden en que salen en la pantalla. */
-    public static final String[] TODOS = {MICROFONO, FLOTAR, GROQ, NVIDIA, CLAUDE, CORREO, MENSAJES, CONTACTOS, CALENDARIO, UBICACION};
+    public static final String[] TODOS = {MICROFONO, FLOTAR, PANTALLA, GROQ, NVIDIA, CLAUDE, CORREO, MENSAJES, CONTACTOS, CALENDARIO, UBICACION};
 
     private Accesos() {
     }
@@ -33,6 +33,7 @@ public final class Accesos {
             case UBICACION: return "UBICACIÓN";
             case MICROFONO: return "MICRÓFONO";
             case FLOTAR: return "BURBUJA";
+            case PANTALLA: return "VER LA PANTALLA";
             default: return id.toUpperCase();
         }
     }
@@ -59,6 +60,7 @@ public final class Accesos {
             case UBICACION: return "位置";
             case MICROFONO: return "音声";
             case FLOTAR: return "浮遊";
+            case PANTALLA: return "画面";
             default: return "";
         }
     }
@@ -75,6 +77,8 @@ public final class Accesos {
             case UBICACION: return "Saber en qué ciudad estás (para el tiempo, sitios cercanos...).";
             case MICROFONO: return "Escucharte cuando pulsas HABLAR, para que me pidas las cosas de palabra.";
             case FLOTAR: return "Mostrar mi burbuja encima de otras apps (WhatsApp, el navegador...) y seguir funcionando en segundo plano, con un aviso fijo mientras estoy flotando.";
+            case PANTALLA: return "Ver lo que hay en la pantalla para leértelo o analizarlo, y moverme por el móvil cuando me lo pidas (atrás, inicio, bajar, pulsar lo que digas). "
+                    + "Solo miro cuando me lo pides. Si hace falta ver la imagen, la captura va a la IA (Groq, gratis) solo para analizarla. Es un servicio de accesibilidad de Android.";
             default: return "";
         }
     }
@@ -97,6 +101,7 @@ public final class Accesos {
             case CORREO: return Caja.hay(c, "correo_email") && Caja.hay(c, "correo_clave");
             case MENSAJES: return avisosActivos(c);
             case FLOTAR: return Settings.canDrawOverlays(c);
+            case PANTALLA: return Pantalla.activado(c);
             case UBICACION: return c.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
             default:
                 for (String p : permisos(id)) if (c.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return false;
