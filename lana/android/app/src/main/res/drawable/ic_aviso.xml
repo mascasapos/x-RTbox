@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icono del aviso fijo: una moneda con cinco barras (L.A.N.A hablando) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,1A11,11 0 1,1 11.99,1ZM12,3A9,9 0 1,0 12.01,3Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6.5,10.5h1.6v3h-1.6zM9.2,8.5h1.6v7h-1.6zM11.2,6.5h1.6v11h-1.6zM13.2,8h1.6v8h-1.6zM15.9,10h1.6v4h-1.6z" />
+</vector>

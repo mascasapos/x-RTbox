@@ -13,10 +13,10 @@ import java.util.List;
 public final class Accesos {
 
     public static final String CLAUDE = "claude", CORREO = "correo", MENSAJES = "mensajes", CONTACTOS = "contactos",
-            CALENDARIO = "calendario", UBICACION = "ubicacion", MICROFONO = "microfono";
+            CALENDARIO = "calendario", UBICACION = "ubicacion", MICROFONO = "microfono", FLOTAR = "flotar";
 
     /** En el orden en que salen en la pantalla. */
-    public static final String[] TODOS = {CLAUDE, MICROFONO, CORREO, MENSAJES, CONTACTOS, CALENDARIO, UBICACION};
+    public static final String[] TODOS = {CLAUDE, MICROFONO, FLOTAR, CORREO, MENSAJES, CONTACTOS, CALENDARIO, UBICACION};
 
     private Accesos() {
     }
@@ -30,6 +30,7 @@ public final class Accesos {
             case CALENDARIO: return "CALENDARIO";
             case UBICACION: return "UBICACIÓN";
             case MICROFONO: return "MICRÓFONO";
+            case FLOTAR: return "BURBUJA";
             default: return id.toUpperCase();
         }
     }
@@ -43,6 +44,7 @@ public final class Accesos {
             case CALENDARIO: return "予定";
             case UBICACION: return "位置";
             case MICROFONO: return "音声";
+            case FLOTAR: return "浮遊";
             default: return "";
         }
     }
@@ -56,6 +58,7 @@ public final class Accesos {
             case CALENDARIO: return "Ver tus próximos eventos y apuntarte citas.";
             case UBICACION: return "Saber en qué ciudad estás (para el tiempo, sitios cercanos...).";
             case MICROFONO: return "Escucharte cuando pulsas HABLAR, para que me pidas las cosas de palabra.";
+            case FLOTAR: return "Mostrar mi burbuja encima de otras apps (WhatsApp, el navegador...) y seguir funcionando en segundo plano, con un aviso fijo mientras estoy flotando.";
             default: return "";
         }
     }
@@ -75,6 +78,7 @@ public final class Accesos {
             case CLAUDE: return Caja.hay(c, "claude");
             case CORREO: return Caja.hay(c, "correo_email") && Caja.hay(c, "correo_clave");
             case MENSAJES: return avisosActivos(c);
+            case FLOTAR: return Settings.canDrawOverlays(c);
             case UBICACION: return c.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
             default:
                 for (String p : permisos(id)) if (c.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return false;

@@ -27,6 +27,15 @@ public class Burbuja extends View {
 
     public enum Modo {ESPERA, ESCUCHA, PIENSA, HABLA}
 
+    /** Cuando la burbuja es una ventana encima de otras apps: se mueve la ventana, no la vista. */
+    public interface Ventana {
+        void empieza();
+
+        void mueve(float dx, float dy);
+
+        void suelta();
+    }
+
     private final Paint disco = new Paint(Paint.ANTI_ALIAS_FLAG), letra = new Paint(Paint.ANTI_ALIAS_FLAG),
             aro = new Paint(Paint.ANTI_ALIAS_FLAG), sombra = new Paint(Paint.ANTI_ALIAS_FLAG), canto = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF caja = new RectF();
@@ -38,6 +47,7 @@ public class Burbuja extends View {
     private long sacudida = -1, destello = -1;
     private final long t0 = SystemClock.uptimeMillis();
     private Movida alMover;
+    private Ventana ventana;
     private float fx = 0.5f, fy = 0.74f;
 
     public Burbuja(Context c) {
@@ -81,6 +91,14 @@ public class Burbuja extends View {
         alMover = m;
     }
 
+    public void ventana(Ventana v) {
+        ventana = v;
+    }
+
+    public Modo modo() {
+        return modo;
+    }
+
     public void modo(Modo m) {
         if (m == modo) return;
         modo = m;
@@ -109,8 +127,10 @@ public class Burbuja extends View {
     }
 
     private void aplica() {
+        if (ventana != null) return;                    // como ventana flotante la coloca el servicio
+        if (!(getParent() instanceof View)) return;
         View p = (View) getParent();
-        if (p == null || p.getWidth() == 0) {
+        if (p.getWidth() == 0) {
             post(this::aplica);
             return;
         }
@@ -202,13 +222,20 @@ public class Burbuja extends View {
         else postInvalidateDelayed(60);
     }
 
-    // ---------------- arrastrar o tocar ----------------
+    // ---------------- arrastrar, tocar o mantener ----------------
     private float x0, y0, vx0, vy0;
-    private boolean arrastrando;
+    private boolean arrastrando, largo;
+    private final Runnable pulsacionLarga = () -> {
+        if (!arrastrando && isPressed()) {
+            largo = true;
+            setPressed(false);
+            performLongClick();
+        }
+    };
 
     @Override
     public boolean onTouchEvent(MotionEvent e) {
-        View p = (View) getParent();
+        View p = getParent() instanceof View ? (View) getParent() : null;
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 x0 = e.getRawX();
@@ -216,34 +243,48 @@ public class Burbuja extends View {
                 vx0 = getX();
                 vy0 = getY();
                 arrastrando = false;
+                largo = false;
                 setPressed(true);
-                getParent().requestDisallowInterceptTouchEvent(true);
+                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                if (isLongClickable()) postDelayed(pulsacionLarga, ViewConfiguration.getLongPressTimeout());
                 invalidate();
                 return true;
             case MotionEvent.ACTION_MOVE: {
                 float dx = e.getRawX() - x0, dy = e.getRawY() - y0;
-                if (!arrastrando && Math.hypot(dx, dy) > toque) {
+                if (!arrastrando && !largo && Math.hypot(dx, dy) > toque) {
                     arrastrando = true;
+                    removeCallbacks(pulsacionLarga);
                     setPressed(false);
+                    if (ventana != null) ventana.empieza();
                 }
-                if (arrastrando && p != null) {
-                    setX(Math.max(0, Math.min(p.getWidth() - lado, vx0 + dx)));
-                    setY(Math.max(0, Math.min(p.getHeight() - lado, vy0 + dy)));
+                if (arrastrando) {
+                    if (ventana != null) ventana.mueve(dx, dy);
+                    else if (p != null) {
+                        setX(Math.max(0, Math.min(p.getWidth() - lado, vx0 + dx)));
+                        setY(Math.max(0, Math.min(p.getHeight() - lado, vy0 + dy)));
+                    }
                 }
                 return true;
             }
             case MotionEvent.ACTION_UP:
+                removeCallbacks(pulsacionLarga);
                 setPressed(false);
                 invalidate();
-                if (arrastrando && p != null) {
-                    float libreX = Math.max(1, p.getWidth() - lado), libreY = Math.max(1, p.getHeight() - lado);
-                    fx = getX() / libreX;
-                    fy = getY() / libreY;
-                    if (alMover != null) alMover.movida(fx, fy);
+                if (largo) return true;
+                if (arrastrando) {
+                    if (ventana != null) ventana.suelta();
+                    else if (p != null) {
+                        float libreX = Math.max(1, p.getWidth() - lado), libreY = Math.max(1, p.getHeight() - lado);
+                        fx = getX() / libreX;
+                        fy = getY() / libreY;
+                        if (alMover != null) alMover.movida(fx, fy);
+                    }
                 } else performClick();
                 return true;
             case MotionEvent.ACTION_CANCEL:
+                removeCallbacks(pulsacionLarga);
                 setPressed(false);
+                if (arrastrando && ventana != null) ventana.suelta();
                 invalidate();
                 return true;
             default:

@@ -66,11 +66,11 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     static final String MODELO_POR_DEFECTO = "claude-sonnet-5-5";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final ExecutorService hilo = Executors.newSingleThreadExecutor();
+    private ExecutorService hilo;
     private SharedPreferences prefs;
-    private Agente agente;
+    private Nucleo nucleo;
     private Voz voz;
-    private boolean ocupado = false, escuchando = false, demo = false;
+    private boolean escuchando = false, demo = false;
 
     private LinearLayout conv;
     private ScrollView scroll;
@@ -92,12 +92,9 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     // ---- oido propio, huella de voz y registro
     static final String TAG = "LANA-voz";
     private Oido oido;
-    private final ExecutorService hiloVoz = Executors.newSingleThreadExecutor();
-    private final Object cerrojoRed = new Object();
-    private volatile VozNeuronal red;
-    private volatile boolean redProbada;
-    private Huella.Perfil perfil;
-    private boolean perfilLeido, avisadoSinTuberia;
+    private ExecutorService hiloVoz;
+    private boolean avisadoSinTuberia;
+    private int versionPintada;
     private boolean registrando, regEnPausa;
     private final ArrayDeque<Integer> regPendientes = new ArrayDeque<>();
     private Huella.Frase[] regFrases;
@@ -135,12 +132,12 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         fecha = findViewById(R.id.fecha);
         estados = new TextView[]{findViewById(R.id.estEspera), findViewById(R.id.estEscucha), findViewById(R.id.estPiensa), findViewById(R.id.estHabla)};
         btnEnviar.setOnClickListener(v -> {
-            if (ocupado) cancela();
+            if (nucleo.ocupado) cancela();
             else envia(entrada.getText().toString());
         });
         entrada.setOnEditorActionListener((v, id, ev) -> {
             if (id == EditorInfo.IME_ACTION_SEND || (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER && ev.getAction() == KeyEvent.ACTION_DOWN)) {
-                if (!ocupado) envia(entrada.getText().toString());
+                if (!nucleo.ocupado) envia(entrada.getText().toString());
                 return true;
             }
             return false;
@@ -148,21 +145,87 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         btnVoz.setOnClickListener(v -> microfono());
         btnAccesos.setOnClickListener(v -> panelAccesos());
         findViewById(R.id.btnAjustes).setOnClickListener(v -> ajustes());
-        voz = new Voz(this, this);
-        oido = new Oido(this);
+        nucleo = Nucleo.de(this);
+        voz = nucleo.voz;
+        oido = nucleo.oido;
+        hilo = nucleo.hilo;
+        hiloVoz = nucleo.hiloVoz;
+        pantalla = nucleo.pantalla;
+        nucleo.oyenteVoz = this;
         preparaEscena();
-        creaAgente();
-        estado("espera");
-        hiloVoz.execute(this::cargaRed);          // el oido neuronal se prepara en segundo plano
+        estado(nucleo.ocupado ? "piensa" : "espera");
         String d = getIntent().getStringExtra("demo"), pv = getIntent().getStringExtra("prueba_voz");
         if (d != null) {
             demo(d);
         } else if (pv != null) {
             pruebaVoz(pv);
         } else {
-            cargaPantalla();
+            pintaPantalla();
             if (!Accesos.tiene(this, Accesos.CLAUDE)) bienvenida();
+            extras(getIntent());
         }
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        extras(i);
+    }
+
+    /** Lo que llega de la burbuja flotante: una orden de voz propia, o pruebas de la compilacion. */
+    private void extras(Intent i) {
+        String orden = i.getStringExtra("orden");
+        if (orden != null) {
+            i.removeExtra("orden");
+            ui.postDelayed(() -> envia(orden), 300);
+        }
+        String pf = i.getStringExtra("prueba_flotante");
+        if (pf != null) {
+            i.removeExtra("prueba_flotante");
+            nucleo.prueba = pf;
+            File d = getExternalFilesDir("voces");
+            oido.pruebas.clear();
+            oido.pruebas.add(new File(d, pf + "-pru.wav"));
+            prefs.edit().putBoolean("flotante", true).apply();
+            arrancaFlotante();
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        nucleo.actividad = this;
+        nucleo.oyenteVoz = this;
+        nucleo.visible(true);
+        if (!demo && prueba == null && versionPintada != nucleo.versionPantalla) {   // la burbuja ha hablado mientras no mirabas
+            conv.removeAllViews();
+            pintaPantalla();
+        }
+        Nucleo.Pendiente pa = nucleo.tomaPendiente();
+        if (pa != null) tarjetaAcceso(pa.acceso, pa.motivo, si -> pa.hecho.accept(si));
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (nucleo.actividad == this) nucleo.actividad = null;
+        if (enEscena) ocultaEscena();
+        nucleo.visible(false);
+    }
+
+    /** Pone en marcha la burbuja flotante (tiene que ser con la pantalla de L.A.N.A delante, por el micrófono). */
+    private void arrancaFlotante() {
+        if (!prefs.getBoolean("flotante", false) || !Accesos.tiene(this, Accesos.FLOTAR) || !Accesos.tiene(this, Accesos.MICROFONO)) return;
+        try {
+            startForegroundService(new Intent(this, Flotante.class));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "no arranca la burbuja flotante: " + e);
+        }
+    }
+
+    private void paraFlotante() {
+        stopService(new Intent(this, Flotante.class));
     }
 
     @Override
@@ -172,7 +235,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         if (oido.escuchando()) {
             oido.cancela();
             escuchando = false;
-            estado(ocupado ? "piensa" : "espera");
+            estado(nucleo.ocupado ? "piensa" : "espera");
         }
     }
 
@@ -185,6 +248,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     @Override
     protected void onResume() {
         super.onResume();
+        arrancaFlotante();
         fecha.setText(new SimpleDateFormat("EEE d MMM", ES).format(new Date()).replace(".", "").toUpperCase(ES));
         pintaAccesos();
         if (alVolver != null) {
@@ -196,22 +260,13 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
 
     @Override
     protected void onDestroy() {
-        voz.cierra();
-        oido.cancela();
-        hilo.shutdownNow();
-        hiloVoz.shutdownNow();
+        if (nucleo.oyenteVoz == this) nucleo.oyenteVoz = null;
+        if (nucleo.actividad == this) nucleo.actividad = null;
         super.onDestroy();
     }
 
     private void creaAgente() {
-        Agente.Ajustes aj = new Agente.Ajustes();
-        aj.modelo = prefs.getString("modelo", MODELO_POR_DEFECTO);
-        aj.esfuerzo = prefs.getString("esfuerzo", "low");
-        aj.web = prefs.getBoolean("web", true);
-        aj.nombre = prefs.getString("nombre", "");
-        Herramientas h = new Herramientas(this, this);
-        agente = new Agente(new Claude(Caja.saca(this, "claude")), h, aj, getFilesDir());
-        h.memoria(agente.memoria());
+        nucleo.creaAgente();
     }
 
     private int dp(float v) {
@@ -252,7 +307,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     // =====================================================================
     //  Conversacion en pantalla
     // =====================================================================
-    private final List<String[]> pantalla = new ArrayList<>();   // {quien, texto}
+    private List<String[]> pantalla;   // {quien, texto}: la del nucleo, compartida con la burbuja
 
     private TextView etiqueta(String t, int color, float sp) {
         TextView v = new TextView(this);
@@ -371,44 +426,30 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
 
     private void guardaPantalla() {
         if (demo) return;
-        List<Object> l = new ArrayList<>();
-        for (int i = Math.max(0, pantalla.size() - 120); i < pantalla.size(); i++) l.add(Json.mapa("q", pantalla.get(i)[0], "t", pantalla.get(i)[1]));
-        try (FileOutputStream o = new FileOutputStream(new File(getFilesDir(), "pantalla.json"))) {
-            o.write(Json.escribe(l).getBytes(StandardCharsets.UTF_8));
-        } catch (Exception e) {
-            // sin guardar
-        }
+        nucleo.guardaPantalla();
     }
 
-    @SuppressWarnings("unchecked")
-    private void cargaPantalla() {
-        File f = new File(getFilesDir(), "pantalla.json");
-        if (!f.exists()) return;
-        try {
-            Object o = Json.lee(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
-            for (Object x : (List<Object>) o) {
-                Map<String, Object> m = (Map<String, Object>) x;
-                String q = Json.texto(m, "q", ""), t = Json.texto(m, "t", "");
-                pantalla.add(new String[]{q, t});
-                switch (q) {
-                    case "yo": anotaYo(t, false); break;
-                    case "lana": anotaLana(t, false); break;
-                    case "accion": anotaAccion(t, false); break;
-                    case "error": anotaError(t, false); break;
-                    case "fuentes": {
-                        List<String[]> fs = new ArrayList<>();
-                        for (String par : t.split("\u0002")) {
-                            String[] p = par.split("\u0001");
-                            if (p.length == 2) fs.add(p);
-                        }
-                        anotaFuentes(fs, false);
-                        break;
+    /** Pinta la conversacion guardada (la de la pantalla y la de la burbuja). */
+    private void pintaPantalla() {
+        versionPintada = nucleo.versionPantalla;
+        for (String[] e : new ArrayList<>(pantalla)) {
+            String q = e[0], t = e[1];
+            switch (q) {
+                case "yo": anotaYo(t, false); break;
+                case "lana": anotaLana(t, false); break;
+                case "accion": anotaAccion(t, false); break;
+                case "error": anotaError(t, false); break;
+                case "fuentes": {
+                    List<String[]> fs = new ArrayList<>();
+                    for (String par : t.split("\u0002")) {
+                        String[] p = par.split("\u0001");
+                        if (p.length == 2) fs.add(p);
                     }
-                    default: break;
+                    anotaFuentes(fs, false);
+                    break;
                 }
+                default: break;
             }
-        } catch (Exception e) {
-            pantalla.clear();
         }
     }
 
@@ -417,7 +458,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     // =====================================================================
     private void envia(String texto) {
         final String t = texto.trim();
-        if (t.isEmpty() || ocupado) return;
+        if (t.isEmpty() || nucleo.ocupado) return;
         int orden = Ordenes.de(t);
         if (orden != Ordenes.NINGUNA) {           // el registro de voz lo lleva ella sola, sin Claude
             entrada.setText("");
@@ -443,12 +484,12 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         escAviso.setVisibility(View.GONE);
         escTu.setText("TÚ ◂ " + t);
         escLana.setText("");
-        ocupado = true;
+        nucleo.ocupado = true;
         btnEnviar.setText("停止\nPARAR");
         respuesta = null;
-        agente.accesos(Accesos.resumen(this));
+        nucleo.agente.accesos(Accesos.resumen(this));
         final boolean hablar = prefs.getBoolean("voz", true);
-        hilo.execute(() -> agente.pregunta(t, new Agente.Oyente() {
+        hilo.execute(() -> nucleo.agente.pregunta(t, new Agente.Oyente() {
             @Override
             public void estado(String q) {
                 ui.post(() -> MainActivity.this.estado(q));
@@ -504,7 +545,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     }
 
     private void termina() {
-        ocupado = false;
+        nucleo.ocupado = false;
         btnEnviar.setText("送信\nENVIAR");
         estado("espera");
         guardaPantalla();
@@ -512,7 +553,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     }
 
     private void cancela() {
-        agente.cancela.set(true);
+        nucleo.agente.cancela.set(true);
         voz.calla();
     }
 
@@ -562,10 +603,10 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         if (escuchando) {
             voz.dejaDeOir();
             escuchando = false;
-            estado(ocupado ? "piensa" : "espera");
+            estado(nucleo.ocupado ? "piensa" : "espera");
             return;
         }
-        if (ocupado) {
+        if (nucleo.ocupado) {
             burbuja.sacude();
             return;
         }
@@ -624,7 +665,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     public void sinOir(String porque) {
         ui.post(() -> {
             escuchando = false;
-            estado(ocupado ? "piensa" : "espera");
+            estado(nucleo.ocupado ? "piensa" : "espera");
             if (enEscena) aviso(porque);
             else Toast.makeText(this, porque, Toast.LENGTH_SHORT).show();
         });
@@ -634,7 +675,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     public void hablando(boolean si) {
         ui.post(() -> {
             if (si) estado("habla");
-            else if (!ocupado && !escuchando) estado("espera");
+            else if (!nucleo.ocupado && !escuchando) estado("espera");
         });
     }
 
@@ -810,6 +851,34 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             case Accesos.CORREO:
                 dialogoCorreo(h);
                 return;
+            case Accesos.FLOTAR: {
+                if (!Accesos.tiene(this, Accesos.MICROFONO)) {      // la burbuja escucha: primero el microfono
+                    concede(Accesos.MICROFONO, ok -> {
+                        if (ok) concede(Accesos.FLOTAR, h);
+                        else h.hecho(false);
+                    });
+                    return;
+                }
+                Toast.makeText(this, "Activa «Mostrar sobre otras apps» para L.A.N.A y vuelve", Toast.LENGTH_LONG).show();
+                accesoAlVolver = acceso;
+                alVolver = ok -> {
+                    if (ok) {
+                        prefs.edit().putBoolean("flotante", true).apply();
+                        arrancaFlotante();
+                        // el aviso fijo de la burbuja se ve mejor con permiso de notificaciones (Android 13+)
+                        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_PERMISOS + 1);
+                    }
+                    h.hecho(ok);
+                };
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                } catch (ActivityNotFoundException e) {
+                    alVolver = null;
+                    h.hecho(false);
+                }
+                return;
+            }
             case Accesos.MENSAJES: {
                 Toast.makeText(this, "Activa L.A.N.A en la lista y vuelve", Toast.LENGTH_LONG).show();
                 Intent i;
@@ -1053,7 +1122,8 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     private static String quitarTexto(String id) {
         switch (id) {
             case Accesos.CLAUDE:
-            case Accesos.CORREO: return "QUITAR";
+            case Accesos.CORREO:
+            case Accesos.FLOTAR: return "QUITAR";
             default: return "GESTIONAR EN AJUSTES";
         }
     }
@@ -1067,6 +1137,15 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             case Accesos.CORREO:
                 Caja.quita(this, "correo_email");
                 Caja.quita(this, "correo_clave");
+                break;
+            case Accesos.FLOTAR:
+                prefs.edit().putBoolean("flotante", false).apply();
+                paraFlotante();
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                } catch (ActivityNotFoundException e) {
+                    // nada
+                }
                 break;
             case Accesos.MENSAJES:
                 try {
@@ -1134,7 +1213,10 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         (prefs.getString("esfuerzo", "low").equals("low") ? rap : pen).setChecked(true);
         l.addView(vel);
 
-        CheckBox hablar = new CheckBox(this), web = new CheckBox(this);
+        CheckBox hablar = new CheckBox(this), web = new CheckBox(this), flota = new CheckBox(this);
+        flota.setText("Burbuja flotante: seguir contigo encima de otras apps (WhatsApp…)");
+        flota.setTextColor(getColor(R.color.tinta));
+        flota.setChecked(prefs.getBoolean("flotante", false) && Accesos.tiene(this, Accesos.FLOTAR));
         hablar.setText("Leer las respuestas en voz alta");
         web.setText("Buscar en internet cuando haga falta");
         hablar.setTextColor(getColor(R.color.tinta));
@@ -1143,6 +1225,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         web.setChecked(prefs.getBoolean("web", true));
         l.addView(hablar, anchoTotal(10));
         l.addView(web);
+        l.addView(flota);
 
         final AlertDialog[] dd = new AlertDialog[1];
         l.addView(etiqueta("TU VOZ (SOLO TE HACE CASO A TI)", R.color.tinta2, 11), anchoTotal(16));
@@ -1152,7 +1235,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         else {
             int aprendidas = pv.frases.size() - pv.registradas;
             estadoVoz = "Registrada con " + pv.registradas + " frases" + (aprendidas > 0 ? " y " + aprendidas + " aprendidas al usarla" : "") + ". "
-                    + (red != null && pv.usaRed() ? "Oído neuronal, en el móvil." : "Oído clásico (menos fino que el neuronal).");
+                    + (nucleo.red != null && pv.usaRed() ? "Oído neuronal, en el móvil." : "Oído clásico (menos fino que el neuronal).");
         }
         if (prefs.getBoolean("sin_tuberia", false))
             estadoVoz += " Este móvil no deja comprobar la voz al escuchar: ahora escucho sin comprobar.";
@@ -1205,19 +1288,19 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             topMargin = dp(8);
         }});
         memoria.setOnClickListener(v -> {
-            List<String> n = agente.memoria().notas();
+            List<String> n = nucleo.agente.memoria().notas();
             new AlertDialog.Builder(this).setTitle("記憶 · LO QUE RECUERDA").setMessage(n.isEmpty() ? "Todavía nada." : "· " + String.join("\n· ", n)).setPositiveButton("CERRAR", null).show();
         });
         borraConv.setOnClickListener(v -> {
-            if (ocupado) return;
-            agente.olvidaConversacion();
+            if (nucleo.ocupado) return;
+            nucleo.agente.olvidaConversacion();
             pantalla.clear();
             conv.removeAllViews();
             guardaPantalla();
             Toast.makeText(this, "Conversación borrada", Toast.LENGTH_SHORT).show();
         });
         borraMem.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("¿Borrar su memoria?").setMessage("Olvidará todo lo que sabe de ti.")
-                .setPositiveButton("BORRAR", (d2, w) -> agente.memoria().borraTodo()).setNegativeButton("NO", null).show());
+                .setPositiveButton("BORRAR", (d2, w) -> nucleo.agente.memoria().borraTodo()).setNegativeButton("NO", null).show());
 
         ScrollView sv = new ScrollView(this);
         sv.addView(l);
@@ -1231,9 +1314,14 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                     e.putBoolean("voz", hablar.isChecked());
                     e.putBoolean("web", web.isChecked());
                     e.putInt("exigencia", rex[0].isChecked() ? 0 : rex[2].isChecked() ? 2 : 1);
+                    e.putBoolean("flotante", flota.isChecked());
                     e.apply();
+                    if (!flota.isChecked()) paraFlotante();
+                    else if (!Accesos.tiene(this, Accesos.FLOTAR) || !Accesos.tiene(this, Accesos.MICROFONO))
+                        concede(Accesos.FLOTAR, ok -> pintaAccesos());
+                    else arrancaFlotante();
                     if (!hablar.isChecked()) voz.calla();
-                    if (!ocupado) creaAgente();
+                    if (!nucleo.ocupado) creaAgente();
                 })
                 .setNegativeButton("CANCELAR", null).show();
     }
@@ -1315,11 +1403,11 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         }
         burbuja.nivel(0);
         ocultaEscena();
-        estado(ocupado ? "piensa" : "espera");
+        estado(nucleo.ocupado ? "piensa" : "espera");
     }
 
     private boolean puedeSalir() {
-        return enEscena && !registrando && !regEnPausa && !ocupado && !escuchando && !oido.escuchando() && !voz.habla() && !demo;
+        return enEscena && !registrando && !regEnPausa && !nucleo.ocupado && !escuchando && !oido.escuchando() && !voz.habla() && !demo;
     }
 
     /** Si no pasa nada en 15 s, vuelve sola a la pantalla normal. */
@@ -1392,7 +1480,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                     escuchando = false;
                     burbuja.nivel(0);
                     escTu.setText("");
-                    estado(ocupado ? "piensa" : "espera");
+                    estado(nucleo.ocupado ? "piensa" : "espera");
                     if (!porque.isEmpty()) aviso(porque.toUpperCase(ES));
                 });
             }
@@ -1401,41 +1489,29 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
 
     /** En el hilo del oido: analiza la frase, comprueba la voz y, si eres tu, la pasa a texto. */
     private void compruebaOrden(short[] pcm, int n) {
-        Huella.Frase f = Huella.analiza(pcm, n);
-        String problema = Huella.problema(f, false);
-        if (problema != null) {
-            Log.i(TAG, "frase sin valor: " + problema + " (voz " + f.segundos + " s)");
+        ui.post(() -> {
+            burbuja.nivel(0);
+            if (perfil() != null) estado("comprueba");
+        });
+        Nucleo.Juicio j = nucleo.juzga(pcm, n);
+        if (j.problema != null) {
             ui.post(() -> {
                 escuchando = false;
-                burbuja.nivel(0);
                 escTu.setText("");
                 estado("espera");
-                aviso(problema.toUpperCase(ES));
+                aviso(j.problema.toUpperCase(ES));
             });
             return;
         }
-        Huella.Perfil p = perfil();
-        if (p != null) {
-            ui.post(() -> {
-                burbuja.nivel(0);
-                estado("comprueba");
-            });
-            float[] v = vector(pcm, f);
-            Huella.Veredicto ver = Huella.comprueba(p, f, v, prefs.getInt("exigencia", 1));
-            Log.i(TAG, "comprueba: " + ver);
-            if (!ver.eres) {
-                ui.post(() -> rechaza(ver));
-                return;
-            }
-            if (Huella.aprende(p, f, v, ver)) {
-                guardaPerfil(p);
-                Log.i(TAG, "aprende: ya conoce " + (p.frases.size() - p.registradas) + " frases mas");
-            }
-            ui.post(() -> {
-                burbuja.destella();
-                aviso("声紋 · ERES TÚ · " + ver.parecido() + " %");
-            });
+        if (j.esOtro()) {
+            ui.post(() -> rechaza(j.veredicto));
+            return;
         }
+        final Huella.Perfil p = perfil();
+        if (j.veredicto != null) ui.post(() -> {
+            burbuja.destella();
+            aviso("声紋 · ERES TÚ · " + j.veredicto.parecido() + " %");
+        });
         if (prueba != null) {      // en las pruebas no hay reconocimiento de voz: se queda aqui
             ui.post(() -> {
                 escuchando = false;
@@ -1492,7 +1568,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     //  Protocolo: «Lana, inicia registro de voz»
     // =====================================================================
     private void iniciaRegistro() {
-        if (ocupado) return;
+        if (nucleo.ocupado) return;
         if (!Accesos.tiene(this, Accesos.MICROFONO)) {
             tarjetaAcceso(Accesos.MICROFONO, "Para aprender cómo suena tu voz.", si -> {
                 if (si) iniciaRegistro();
@@ -1519,7 +1595,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         escLana.setText(m);
         pista("TOCA LA BURBUJA AL ACABAR CADA FRASE (O ESPERA) · ✕ CANCELA");
         estado("habla");
-        hiloVoz.execute(this::cargaRed);
+        hiloVoz.execute(nucleo::cargaRed);
         if (prefs.getBoolean("voz", true) && prueba == null) {
             voz.dice(m);
             voz.alCallar(this::siguienteFrase, m.length());
@@ -1647,88 +1723,29 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     }
 
     private void borraRegistro() {
-        synchronized (this) {
-            Caja.quita(this, "voz");
-            perfil = null;
-            perfilLeido = true;
-        }
+        nucleo.borraPerfil();
         anotaLana("Hecho: he olvidado tu voz. Cuando quieras, di «Lana, inicia registro de voz».", true);
         guardaPantalla();
     }
 
-    // ---------------- perfil y oido neuronal ----------------
-    private synchronized Huella.Perfil perfil() {
-        if (!perfilLeido) {
-            perfilLeido = true;
-            String j = Caja.saca(this, "voz");
-            if (j != null && !j.isEmpty()) {
-                try {
-                    perfil = Huella.Perfil.deJson(j);
-                } catch (RuntimeException e) {
-                    Log.w(TAG, "perfil de voz ilegible", e);
-                    perfil = null;
-                }
-            }
-        }
-        return perfil;
+    // ---------------- perfil y oido neuronal (en el nucleo) ----------------
+    private Huella.Perfil perfil() {
+        return nucleo.perfil();
     }
 
-    private synchronized void guardaPerfil(Huella.Perfil p) {
-        perfil = p;
-        perfilLeido = true;
-        Caja.pon(this, "voz", p.json());
-    }
-
-    /** Carga la red neuronal (una vez). Si este movil no puede (otra arquitectura, sin modelo), queda el metodo clasico. */
-    private void cargaRed() {
-        synchronized (cerrojoRed) {
-            if (redProbada) return;
-            redProbada = true;
-            long t0 = System.currentTimeMillis();
-            try {
-                File m = new File(getFilesDir(), VozNeuronal.MODELO);
-                String version = "";
-                try (InputStream in = getAssets().open("voz-version.txt")) {
-                    byte[] b = new byte[64];
-                    int k = Math.max(0, in.read(b));
-                    version = new String(b, 0, k, StandardCharsets.UTF_8).trim();
-                } catch (Exception e) {
-                    // sin version
-                }
-                if (!m.exists() || !version.equals(prefs.getString("red_version", "?"))) {
-                    File tmp = new File(getFilesDir(), VozNeuronal.MODELO + ".tmp");
-                    try (InputStream in = getAssets().open(VozNeuronal.MODELO); OutputStream o = new FileOutputStream(tmp)) {
-                        byte[] b = new byte[1 << 16];
-                        for (int k; (k = in.read(b)) > 0; ) o.write(b, 0, k);
-                    }
-                    if (!tmp.renameTo(m)) throw new java.io.IOException("no se puede guardar el modelo");
-                    prefs.edit().putString("red_version", version).apply();
-                }
-                red = new VozNeuronal(m.getAbsolutePath(), 2);
-                Log.i(TAG, "oido neuronal listo (vector de " + red.dim + ", " + (System.currentTimeMillis() - t0) + " ms)");
-            } catch (Throwable e) {
-                red = null;
-                Log.w(TAG, "sin oido neuronal, uso el clasico: " + e);
-            }
-        }
+    private void guardaPerfil(Huella.Perfil p) {
+        nucleo.guardaPerfil(p);
     }
 
     private float[] vector(short[] pcm, Huella.Frase f) {
-        cargaRed();
-        VozNeuronal r = red;
-        if (r == null || f.hasta <= f.desde) return null;
-        try {
-            return r.vector(pcm, f.desde, f.hasta - f.desde);
-        } catch (Throwable e) {
-            Log.w(TAG, "la red ha fallado: " + e);
-            return null;
-        }
+        return nucleo.vector(pcm, f);
     }
 
     // ---------------- pruebas de voz con ficheros (compilacion) ----------------
     /** prueba_voz = registro | dueno | intruso: lee WAV de files/voces en vez del microfono, sin Claude ni reconocimiento. */
     private void pruebaVoz(String que) {
         prueba = que;
+        nucleo.prueba = que;
         File[] dirs = {getExternalFilesDir("voces"), new File(getFilesDir(), "voces")};
         java.util.function.Function<String, File> wav = n -> {
             for (File d : dirs) if (d != null && new File(d, n).exists()) return new File(d, n);
@@ -1736,11 +1753,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         };
         if (que.equals("registro")) {
             for (int i = 1; i <= Ordenes.FRASES.length; i++) oido.pruebas.add(wav.apply("dueno-reg" + i + ".wav"));
-            synchronized (this) {
-                Caja.quita(this, "voz");
-                perfil = null;
-                perfilLeido = true;
-            }
+            nucleo.borraPerfil();
             ui.postDelayed(this::iniciaRegistro, 2500);
         } else {
             oido.pruebas.add(wav.apply(que + "-pru.wav"));

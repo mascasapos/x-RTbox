@@ -12,6 +12,11 @@
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Burbuja flotante: encima de otras apps y escuchando en segundo plano (servicio en primer plano de microfono) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Alarmas y temporizadores del reloj -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
@@ -83,5 +88,11 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- La burbuja flotante de L.A.N.A (encima de otras apps) -->
+        <service
+            android:name=".Flotante"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
     </application>
 </manifest>
