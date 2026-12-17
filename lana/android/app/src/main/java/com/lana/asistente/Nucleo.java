@@ -93,7 +93,48 @@ public final class Nucleo implements Herramientas.Puente, Voz.Oyente {
         cargaPantalla();
         agente = new Agente(new Claude(Caja.saca(ctx, "claude")), herramientas, ajustesClaude(), ctx.getFilesDir());
         herramientas.memoria(agente.memoria());
+        herramientas.ojos = this::mira;
         hiloVoz.execute(this::cargaRed);          // el oido neuronal se prepara en segundo plano
+    }
+
+    // =====================================================================
+    //  Ojos: una IA que ve la captura (Groq gratis; NVIDIA de reserva; Claude si es tu cerebro o no hay otra)
+    // =====================================================================
+    private volatile List<String> visionGroq, visionNvidia;
+
+    private static List<String> vision(String nombre, String base, String clave, String[] conocidos) {
+        List<String> ids = new java.util.ArrayList<>();
+        try {
+            for (String[] m : new Nube(nombre, base, clave, new java.util.ArrayList<>()).modelos()) ids.add(m[0]);
+        } catch (Exception e) {
+            ids.clear();      // sin lista: los conocidos
+        }
+        return Vista.eligeVision(ids, conocidos);
+    }
+
+    private String mira(byte[] jpeg, String pregunta) throws Exception {
+        String ck = Caja.saca(ctx, Accesos.CLAUDE), g = Caja.saca(ctx, Accesos.GROQ), nv = Caja.saca(ctx, Accesos.NVIDIA);
+        boolean hayClaude = ck != null && !ck.trim().isEmpty();
+        String modelo = prefs.getString("modelo", MainActivity.MODELO_POR_DEFECTO);
+        if (hayClaude && "claude".equals(prefs.getString("cerebro", "gratis"))) return Vista.claude(ck, modelo, jpeg, pregunta);
+        Exception ultimo = null;
+        if (g != null && !g.trim().isEmpty()) try {
+            if (visionGroq == null) visionGroq = vision("Groq", Nube.GROQ, g, Vista.GROQ);
+            return Vista.openai(Nube.GROQ, g, visionGroq, jpeg, pregunta);
+        } catch (Exception e) {
+            ultimo = e;
+            Log.w(TAG, "ojos de Groq: " + e.getMessage());
+        }
+        if (nv != null && !nv.trim().isEmpty()) try {
+            if (visionNvidia == null) visionNvidia = vision("Nemotron", Nube.NVIDIA, nv, Vista.NVIDIA);
+            return Vista.openai(Nube.NVIDIA, nv, visionNvidia, jpeg, pregunta);
+        } catch (Exception e) {
+            ultimo = e;
+            Log.w(TAG, "ojos de NVIDIA: " + e.getMessage());
+        }
+        if (hayClaude) return Vista.claude(ck, modelo, jpeg, pregunta);
+        if (ultimo != null) throw ultimo;
+        throw new Exception("para ver imágenes necesito unirme a Groq, que es gratis; dime «únete a Groq»");
     }
 
     // =====================================================================
@@ -367,6 +408,18 @@ public final class Nucleo implements Herramientas.Puente, Voz.Oyente {
         } catch (RuntimeException e) {
             return false;
         }
+    }
+
+    @Override
+    public boolean flota(boolean activar) {
+        Herramientas.Puente c = cara();
+        return c != null && c.flota(activar);
+    }
+
+    @Override
+    public void escondeBurbuja(boolean esconder) {
+        Flotante f = flotante;
+        if (f != null) f.escondeBurbuja(esconder);
     }
 
     public void dejaPendiente(String acceso, String motivo, java.util.function.Consumer<Boolean> h) {

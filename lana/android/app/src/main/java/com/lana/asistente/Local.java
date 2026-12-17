@@ -215,7 +215,8 @@ public final class Local {
 
     static final String AYUDA = "Sin ninguna IA puedo: poner alarmas y temporizadores, encender la linterna, cambiar el volumen, controlar la música, "
             + "llamar, abrir apps, escribir por WhatsApp, leerte los mensajes, el correo y la agenda, decirte la hora y la batería, "
-            + "recordar lo que me cuentes y buscar en todo lo que hemos hablado. Para lo complicado me uno a Groq, que es gratis.";
+            + "recordar lo que me cuentes y buscar en todo lo que hemos hablado, ponerme en burbuja encima de tus apps, leerte la pantalla "
+            + "y moverme por el móvil (atrás, inicio, bajar, pulsar lo que digas). Para lo complicado, como analizar lo que hay en pantalla, me uno a Groq, que es gratis.";
 
     private static final String[] CHISTES = {
             "¿Qué le dice un móvil a otro? Nada, que estamos los dos sin cobertura.",
@@ -296,6 +297,33 @@ public final class Local {
 
         // ---- no, nada
         if (n.matches("^ (nada|da igual|olvidalo|dejalo|no importa|cancela|cancelar|nada nada|no nada) $")) return Plan.dice(elige("Vale.", "De acuerdo.", "Vale, nada."));
+
+        // ---- modo burbuja: flotar encima de las apps (WhatsApp...)
+        if (n.matches(".* (modo burbuja|en burbuja|como burbuja|en una burbuja|como una burbuja|burbuja flotante|tu burbuja|la burbuja|burbujita|modo flotante|flotante|flotando|flota|flotar) .*")
+                && corta(n, 22) && !n.matches(".* (registro de voz|inmobiliaria|financiera|economica|bursatil|de jabon|puntocom|de aire|burbujas) .*")) {
+            if (n.matches(".* (quita|quitate|quitame|desactiva|apaga|esconde|escondete|oculta|ocultate|sin|deja de|no quiero|cierra|fuera|elimina) .*"))
+                return Plan.herramienta("modo_burbuja", "activar", false);
+            Plan p = Plan.herramienta("modo_burbuja", "activar", true);
+            String app = appNombrada(n);
+            if (app != null) p.entrada.put("abrir", app);
+            return p;
+        }
+
+        // ---- la pantalla: leer lo que hay (sin IA); mirarla y analizarla es para una IA
+        if (n.matches("^ (?:lee|leeme|lees|me lees|dime) (?:lo que (?:pone|hay|sale|aparece|se ve) en |que (?:pone|hay|sale) en )?(?:la |esta |mi )?(?:pantalla|pagina) $")
+                || n.matches("^ (?:que pone|que hay|que sale|que aparece|que dice) (?:en )?(?:la |esta |mi )?(?:pantalla|pagina)(?: ahora)? $"))
+            return Plan.herramienta("ver_pantalla", "pregunta", "leer");
+        if (n.matches("^ (?:atras|ve atras|vete atras|vuelve atras|ir atras|para atras|pa tras|retrocede|vuelve a la anterior|pantalla anterior) $"))
+            return Plan.herramienta("usar_pantalla", "accion", "atras");
+        if (n.matches("^ (?:ve al inicio|vete al inicio|ir al inicio|pantalla de inicio|ve a la pantalla de inicio|vete a la pantalla de inicio|al inicio|ve al escritorio|vete al escritorio|sal al inicio|sal al escritorio|minimiza|minimiza la app) $"))
+            return Plan.herramienta("usar_pantalla", "accion", "inicio");
+        if (n.matches("^ (?:apps recientes|aplicaciones recientes|recientes|ensename las apps abiertas|ensename las aplicaciones abiertas|multitarea|abre la multitarea|abre recientes) $"))
+            return Plan.herramienta("usar_pantalla", "accion", "recientes");
+        if (n.matches("^ (?:abre|baja|bajame|ensename|muestrame|despliega) (?:las |la barra de )?notificaciones $"))
+            return Plan.herramienta("usar_pantalla", "accion", "notificaciones");
+        if (n.matches("^ (?:sigue bajando|mas abajo|baja mas|sigue subiendo|mas arriba|sube mas|haz scroll|scroll|desliza|desplazate|desplaza)(?: (?:un poco|mas))?(?: (?:hacia |para )?(?:abajo|arriba))? $")
+                || n.matches("^ (?:baja|bajame|sube|subeme|desliza|desplaza|mueve)(?: (?:un poco|mas))? (?:la pantalla|la pagina|el chat|la lista|la conversacion)(?: (?:un poco|mas))?(?: (?:hacia |para )?(?:abajo|arriba))? $"))
+            return Plan.herramienta("usar_pantalla", "accion", n.matches(".* (sube|subeme|sigue subiendo|mas arriba|arriba) .*") ? "subir" : "bajar");
 
         // ---- memoria: recordar y olvidar notas
         m = Pattern.compile("^ (?:recuerda|apunta|acuerdate de|acuerdate|no olvides|apuntate) que (.+)$").matcher(n);
@@ -454,6 +482,10 @@ public final class Local {
         }
         if (n.matches(".* (donde estoy|en que ciudad estoy|mi ubicacion|donde me encuentro) .*") && corta(n, 7)) return Plan.herramienta("ubicacion");
 
+        // ---- pulsar algo que se ve en la pantalla
+        m = Pattern.compile("^ (?:pulsa|pulsame|toca|tocame|dale a|dale al|presiona|pincha en|pincha|haz clic en|haz click en|clica en|clic en|selecciona|elige) (?:en |sobre )?(?:(?:el |la )?(?:boton|opcion|enlace|icono|pestana) (?:de |del |que pone )?)?(.+)$").matcher(n);
+        if (m.find() && corta(m.group(1), 6)) return Plan.herramienta("usar_pantalla", "accion", "pulsar", "texto", tx.trozo(m.start(1), m.end(1)));
+
         // ---- abrir apps
         m = Pattern.compile("^ (?:abre|abreme|abrir|lanza|arranca|inicia|entra en|ve a|vete a) (?:la app de |la aplicacion de |la app |la aplicacion |el |la |los |las )?(.+)$").matcher(n);
         if (m.find() && corta(m.group(1), 4)) return Plan.herramienta("abrir", "que", tx.trozo(m.start(1), m.end(1)));
@@ -506,6 +538,15 @@ public final class Local {
         return null;
     }
 
+    /** La app que se nombra en la frase (para abrirla debajo de la burbuja), o null. */
+    static String appNombrada(String n) {
+        String[][] apps = {{"whatsapp|wasap|wasa|guasap|whats", "WhatsApp"}, {"telegram", "Telegram"}, {"instagram|insta", "Instagram"}, {"youtube", "YouTube"},
+                {"chrome|navegador|google chrome", "Chrome"}, {"gmail", "Gmail"}, {"tiktok|tik tok", "TikTok"}, {"facebook", "Facebook"}, {"spotify", "Spotify"},
+                {"maps|mapas|google maps", "Maps"}, {"twitter", "X"}, {"camara", "Cámara"}, {"galeria|fotos", "Galería"}};
+        for (String[] a : apps) if (n.matches(".* (?:" + a[0] + ") .*")) return a[1];
+        return null;
+    }
+
     private Plan alarma(int[] h) {
         return Plan.herramienta("poner_alarma", "hora", h[0], "minuto", h[1]);
     }
@@ -539,6 +580,11 @@ public final class Local {
                     default: return "Música en marcha.";
                 }
             case "buscar_en": return "Te lo abro.";
+            case "ver_pantalla": {
+                // «App en pantalla: X» + los textos: se leen tal cual, sin la lista de botones
+                String t = r.replaceAll("(?m)^\\[(?:botón|campo|casilla)[^\\]]*\\] ?", "").replace("LO QUE SE VE EN LA CAPTURA: ", "").replace("Captura de la pantalla del PC.\n", "").trim();
+                return t.length() > 900 ? t.substring(0, t.lastIndexOf(' ', 900)) + "… Hay más; si quieres te lo resumo." : t;
+            }
             case "leer_mensajes": {
                 String[] l = r.split("\n");
                 StringBuilder b = new StringBuilder();

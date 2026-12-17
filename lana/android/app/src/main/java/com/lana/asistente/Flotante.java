@@ -731,6 +731,30 @@ public class Flotante extends Service implements Herramientas.Puente {
     }
 
     @Override
+    public boolean flota(boolean activar) {
+        if (activar) return true;            // ya estoy flotando
+        n.prefs.edit().putBoolean("flotante", false).apply();
+        ui.post(this::stopSelf);
+        return true;
+    }
+
+    /** Esconde la burbuja y el bocadillo un momento (para la captura de pantalla); espera a que se apliquen. */
+    public void escondeBurbuja(boolean esconder) {
+        java.util.concurrent.CountDownLatch fin = new java.util.concurrent.CountDownLatch(1);
+        ui.post(() -> {
+            int v = esconder ? View.INVISIBLE : View.VISIBLE;
+            if (burbuja != null) burbuja.setVisibility(v);
+            if (bocadillo != null) bocadillo.setVisibility(v);
+            fin.countDown();
+        });
+        try {
+            fin.await(800, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Override
     public boolean abre(Intent i) {
         try {
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

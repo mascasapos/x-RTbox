@@ -4,6 +4,7 @@ import com.lana.asistente.Claude;
 import com.lana.asistente.Json;
 import com.lana.asistente.Local;
 import com.lana.asistente.Nube;
+import com.lana.asistente.Vista;
 import com.sun.net.httpserver.HttpServer;
 
 import java.io.File;
@@ -208,6 +209,24 @@ public class CerebroTest {
         herr(l, "busca recetas de lentejas", "buscar_en", "consulta", "recetas de lentejas", "donde", "google");
         herr(l, "pon Rosalía en YouTube", "buscar_en", "consulta", "Rosalía", "donde", "youtube");
         herr(l, "cómo llego a la Puerta del Sol", "buscar_en", "donde", "mapas");
+        // modo burbuja, ver la pantalla y moverse por el movil
+        herr(l, "Vale quiero verte modo burbuja por la pantalla dentro de mi teléfono y de mi WhatsApp", "modo_burbuja", "activar", true, "abrir", "WhatsApp");
+        herr(l, "ponte en modo burbuja", "modo_burbuja", "activar", true);
+        herr(l, "lana, flota por encima de las apps", "modo_burbuja", "activar", true);
+        herr(l, "quita la burbuja", "modo_burbuja", "activar", false);
+        herr(l, "léeme la pantalla", "ver_pantalla", "pregunta", "leer");
+        herr(l, "¿qué pone en la pantalla?", "ver_pantalla", "pregunta", "leer");
+        herr(l, "atrás", "usar_pantalla", "accion", "atras");
+        herr(l, "ve al inicio", "usar_pantalla", "accion", "inicio");
+        herr(l, "abre las notificaciones", "usar_pantalla", "accion", "notificaciones");
+        herr(l, "baja la pantalla", "usar_pantalla", "accion", "bajar");
+        herr(l, "sigue subiendo", "usar_pantalla", "accion", "subir");
+        herr(l, "pulsa enviar", "usar_pantalla", "accion", "pulsar", "texto", "enviar");
+        herr(l, "dale al botón de aceptar", "usar_pantalla", "accion", "pulsar", "texto", "aceptar");
+        herr(l, "baja el volumen", "volumen", "nivel", 30);
+        complicado(l, "analiza lo que hay en la pantalla");
+        complicado(l, "¿qué ves en la pantalla?");
+        complicado(l, "¿qué es una burbuja inmobiliaria?");
         dice(l, "¿qué hora es?", "Son las 11:20");
         dice(l, "a qué día estamos", "jueves 17 de diciembre");
         dice(l, "hola lana", "Buenos días, Mario");
@@ -384,6 +403,21 @@ public class CerebroTest {
         // pocas palabras: la conversacion mandada cabe en el cupo gratis
         int tam = Json.escribe(peticiones.get(0)).length();
         ok(tam < 26000, "petición pequeña para los cupos gratis: " + tam + " letras");
+
+        // ojos: un modelo que no ve imagenes falla y se prueba el siguiente; la respuesta llega sin <think>
+        System.out.println("== ojos (captura de pantalla)");
+        peticiones.clear();
+        guion = pv -> {
+            String m = Json.texto(pv, "model", "");
+            if (m.equals("qwen/qwen3.8-27b")) return new Object[]{400, "{\"error\":{\"message\":\"model does not support images\"}}"};
+            return new Object[]{200, "{\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"<think>miro</think>Un chat de WhatsApp con Ana.\"}}]}"};
+        };
+        List<String> vis = Vista.eligeVision(Arrays.asList("llama-3.1-8b-instant", "qwen/qwen3.8-27b", "meta-llama/llama-4-scout-17b-16e-instruct", "algo-vision-preview"), Vista.GROQ);
+        ok(vis.equals(Arrays.asList("qwen/qwen3.8-27b", "meta-llama/llama-4-scout-17b-16e-instruct", "algo-vision-preview")), "elige modelos que ven: " + vis);
+        String visto = Vista.openai(base, "buena", vis, new byte[]{(byte) 0xFF, (byte) 0xD8, 1, 2, 3}, "¿quién me escribe?");
+        ok(visto.equals("Un chat de WhatsApp con Ana."), "describe la captura: «" + visto + "»");
+        String jv = Json.escribe(peticiones.get(peticiones.size() - 1));
+        ok(peticiones.size() == 2 && jv.contains("data:image/jpeg;base64,/9gBAgM=") && jv.contains("quién me escribe"), "manda la imagen y la pregunta (" + peticiones.size() + " peticiones)");
         srv.stop(0);
 
         System.out.println(mal == 0 ? "CerebroTest: todo bien (" + bien + ")" : "CerebroTest: " + mal + " fallos de " + (bien + mal));

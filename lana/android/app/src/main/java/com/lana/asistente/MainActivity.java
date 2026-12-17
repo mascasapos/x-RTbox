@@ -183,6 +183,11 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             i.removeExtra("orden");
             ui.postDelayed(() -> envia(orden), 300);
         }
+        String pp = i.getStringExtra("prueba_pantalla");
+        if (pp != null) {
+            i.removeExtra("prueba_pantalla");
+            pruebaPantalla(pp);
+        }
         String pf = i.getStringExtra("prueba_flotante");
         if (pf != null) {
             i.removeExtra("prueba_flotante");
@@ -215,6 +220,32 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         if (nucleo.actividad == this) nucleo.actividad = null;
         if (enEscena) ocultaEscena();
         nucleo.visible(false);
+    }
+
+    /** Prueba de la compilacion: se va atras y usa la pantalla de la app que queda delante (pasos separados por «;»). */
+    private void pruebaPantalla(String pasos) {
+        moveTaskToBack(true);
+        new Thread(() -> {
+            for (String paso : pasos.split(";")) {
+                try {
+                    Thread.sleep(2500);
+                    String r;
+                    if (paso.equals("leer")) r = nucleo.herramientas.ejecuta("ver_pantalla", Json.mapa("pregunta", "leer"));
+                    else if (paso.equals("captura")) {
+                        Pantalla p = Pantalla.activa;
+                        byte[] j = p == null ? null : p.captura();
+                        r = j == null ? "sin captura" : "captura de " + j.length + " bytes";
+                    } else {
+                        String[] a = paso.split(":", 2);
+                        r = nucleo.herramientas.ejecuta("usar_pantalla", a.length > 1 ? Json.mapa("accion", a[0], "texto", a[1]) : Json.mapa("accion", a[0]));
+                    }
+                    Log.i(TAG, "pantalla prueba " + paso + " -> " + r.replace('\n', '|'));
+                } catch (Exception e) {
+                    Log.w(TAG, "pantalla prueba " + paso + " -> error " + e);
+                }
+            }
+            Log.i(TAG, "pantalla prueba terminada");
+        }, "lana-prueba-pantalla").start();
     }
 
     /** Pone en marcha la burbuja flotante (tiene que ser con la pantalla de L.A.N.A delante, por el micrófono). */
@@ -573,6 +604,12 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             case "linterna": return Json.si(e, "encender", true) ? "enciende la linterna" : "apaga la linterna";
             case "ubicacion": return "mira dónde estás";
             case "buscar_archivo": return "busca en su archivo «" + Json.texto(e, "consulta", "") + "»";
+            case "modo_burbuja": return Json.si(e, "activar", true) ? "modo burbuja" + (Json.texto(e, "abrir", "").isEmpty() ? "" : " sobre " + Json.texto(e, "abrir", "")) : "quita la burbuja";
+            case "ver_pantalla": return "mira la pantalla";
+            case "usar_pantalla": {
+                String a = Json.texto(e, "accion", ""), t = Json.texto(e, "texto", "");
+                return a.equals("pulsar") ? "pulsa «" + t + "»" : a.equals("escribir") ? "escribe en la pantalla" : "pantalla: " + a;
+            }
             default: return n;
         }
     }
@@ -711,6 +748,36 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                 h.hecho(false);
             }
         });
+    }
+
+    @Override
+    public boolean flota(boolean activar) {
+        if (!activar) {
+            ui.post(() -> {
+                prefs.edit().putBoolean("flotante", false).apply();
+                paraFlotante();
+                pintaAccesos();
+            });
+            return true;
+        }
+        return espera(h -> {
+            Runnable listo = () -> {
+                prefs.edit().putBoolean("flotante", true).apply();
+                arrancaFlotante();
+                pintaAccesos();
+                h.hecho(true);
+            };
+            if (Accesos.tiene(this, Accesos.FLOTAR) && Accesos.tiene(this, Accesos.MICROFONO)) listo.run();
+            else tarjetaAcceso(Accesos.FLOTAR, "Para flotar encima de tus apps.", si -> {
+                if (si && Accesos.tiene(this, Accesos.FLOTAR) && Accesos.tiene(this, Accesos.MICROFONO)) listo.run();
+                else h.hecho(false);
+            });
+        });
+    }
+
+    @Override
+    public void escondeBurbuja(boolean esconder) {
+        nucleo.escondeBurbuja(esconder);
     }
 
     // =====================================================================
@@ -874,6 +941,35 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                     alVolver = null;
                     h.hecho(false);
                 }
+                return;
+            }
+            case Accesos.PANTALLA: {
+                // Android protege la accesibilidad de las apps instaladas a mano: a veces hay que «permitir ajustes restringidos» antes
+                new AlertDialog.Builder(this).setTitle("画面 · VER LA PANTALLA")
+                        .setMessage("1. Pulsa ACTIVAR: se abren los ajustes de Accesibilidad.\n2. Busca «L.A.N.A (ver la pantalla)» (a veces dentro de «Apps descargadas» "
+                                + "o «Servicios instalados») y actívalo.\n\nSi Android dice «Ajuste restringido»: vuelve aquí, pulsa AJUSTES RESTRINGIDOS, toca los tres "
+                                + "puntos de arriba a la derecha > «Permitir ajustes restringidos», y prueba otra vez ACTIVAR.")
+                        .setPositiveButton("ACTIVAR", (d, w) -> {
+                            accesoAlVolver = acceso;
+                            alVolver = h;
+                            Toast.makeText(this, "Activa «L.A.N.A (ver la pantalla)» y vuelve", Toast.LENGTH_LONG).show();
+                            try {
+                                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                            } catch (ActivityNotFoundException e) {
+                                alVolver = null;
+                                h.hecho(false);
+                            }
+                        })
+                        .setNeutralButton("AJUSTES RESTRINGIDOS", (d, w) -> {
+                            accesoAlVolver = acceso;
+                            alVolver = ok -> {
+                                if (ok) h.hecho(true);
+                                else concede(acceso, h);       // vuelve a explicar y a ofrecer ACTIVAR
+                            };
+                            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+                        })
+                        .setNegativeButton("AHORA NO", (d, w) -> h.hecho(false))
+                        .setCancelable(false).show();
                 return;
             }
             case Accesos.MENSAJES: {
@@ -1195,6 +1291,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             case Accesos.NVIDIA:
             case Accesos.CORREO:
             case Accesos.FLOTAR: return "QUITAR";
+            case Accesos.PANTALLA: return "DESACTIVAR EN ACCESIBILIDAD";
             default: return "GESTIONAR EN AJUSTES";
         }
     }
@@ -1216,6 +1313,13 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                 paraFlotante();
                 try {
                     startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+                } catch (ActivityNotFoundException e) {
+                    // nada
+                }
+                break;
+            case Accesos.PANTALLA:
+                try {
+                    startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
                 } catch (ActivityNotFoundException e) {
                     // nada
                 }

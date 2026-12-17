@@ -85,6 +85,37 @@ public final class Lana {
             Ventana.ui(() -> flotante.hablando(si));
         };
         centro.alarmas.alSonar(t -> Ventana.ui(() -> suena(t)));
+        centro.herramientas.flota = activar -> {
+            if (!activar) {
+                centro.aj.pon("burbuja", false).guarda();
+                Ventana.ui(flotante::actualiza);
+                return true;
+            }
+            if (!AccesosPC.tiene(AccesosPC.MICROFONO) && !centro.pideAcceso(AccesosPC.MICROFONO, "Para escucharte desde la burbuja.")) return false;
+            centro.aj.pon("burbuja", true).guarda();
+            Ventana.ui(() -> {
+                ventana.pintaAccesos();
+                if (ventana.isShowing()) ventana.setExtendedState(ventana.getExtendedState() | java.awt.Frame.ICONIFIED);
+                flotante.actualiza();
+            });
+            return true;
+        };
+        centro.herramientas.esconde = si -> {
+            try {
+                SwingUtilities.invokeAndWait(() -> {
+                    flotante.esconde(si);
+                    if (si && ventana.isShowing() && (ventana.getExtendedState() & java.awt.Frame.ICONIFIED) == 0) {
+                        ventana.setExtendedState(ventana.getExtendedState() | java.awt.Frame.ICONIFIED);
+                        ventana.minimizadaPorCaptura = true;
+                    } else if (!si && ventana.minimizadaPorCaptura) {
+                        ventana.minimizadaPorCaptura = false;
+                        ventana.setExtendedState(ventana.getExtendedState() & ~java.awt.Frame.ICONIFIED);
+                    }
+                });
+            } catch (Exception e) {
+                // sigue
+            }
+        };
         boolean hayBandeja = !"captura".equals(centro.prueba) && bandeja();
         ventana.alCerrar = () -> {
             if (!hayBandeja) {

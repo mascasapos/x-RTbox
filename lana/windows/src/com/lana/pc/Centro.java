@@ -75,6 +75,7 @@ public final class Centro implements HerramientasPC.Puente, VozPC.Oyente {
         cargaPantalla();
         agente = new Agente(new Claude(Caja.saca(AccesosPC.CLAUDE)), herramientas, ajustesClaude(), d);
         herramientas.memoria = agente.memoria();
+        herramientas.ojos = this::mira;
         hiloVoz.execute(this::cargaRed);
     }
 
@@ -169,6 +170,46 @@ public final class Centro implements HerramientasPC.Puente, VozPC.Oyente {
         if ("claude".equals(cerebro)) return AccesosPC.CLAUDE;
         if ("nvidia".equals(cerebro)) return AccesosPC.NVIDIA;
         return AccesosPC.GROQ;
+    }
+
+    // =====================================================================
+    //  Ojos: una IA que ve la captura (Groq gratis; NVIDIA de reserva; Claude si es tu cerebro o no hay otra)
+    // =====================================================================
+    private volatile List<String> visionGroq, visionNvidia;
+
+    private static List<String> vision(String nombre, String base, String clave, String[] conocidos) {
+        List<String> ids = new ArrayList<>();
+        try {
+            for (String[] m : new Nube(nombre, base, clave, new ArrayList<>()).modelos()) ids.add(m[0]);
+        } catch (Exception e) {
+            ids.clear();
+        }
+        return com.lana.asistente.Vista.eligeVision(ids, conocidos);
+    }
+
+    private String mira(byte[] jpeg, String pregunta) throws Exception {
+        String ck = Caja.saca(AccesosPC.CLAUDE), g = Caja.saca(AccesosPC.GROQ), nv = Caja.saca(AccesosPC.NVIDIA);
+        boolean hayClaude = ck != null && !ck.trim().isEmpty();
+        String modelo = aj.texto("modelo", MODELO_POR_DEFECTO);
+        if (hayClaude && "claude".equals(aj.texto("cerebro", "gratis"))) return com.lana.asistente.Vista.claude(ck, modelo, jpeg, pregunta);
+        Exception ultimo = null;
+        if (g != null && !g.trim().isEmpty()) try {
+            if (visionGroq == null) visionGroq = vision("Groq", Nube.GROQ, g, com.lana.asistente.Vista.GROQ);
+            return com.lana.asistente.Vista.openai(Nube.GROQ, g, visionGroq, jpeg, pregunta);
+        } catch (Exception e) {
+            ultimo = e;
+            Registro.anota("ojos de Groq: " + e.getMessage());
+        }
+        if (nv != null && !nv.trim().isEmpty()) try {
+            if (visionNvidia == null) visionNvidia = vision("Nemotron", Nube.NVIDIA, nv, com.lana.asistente.Vista.NVIDIA);
+            return com.lana.asistente.Vista.openai(Nube.NVIDIA, nv, visionNvidia, jpeg, pregunta);
+        } catch (Exception e) {
+            ultimo = e;
+            Registro.anota("ojos de NVIDIA: " + e.getMessage());
+        }
+        if (hayClaude) return com.lana.asistente.Vista.claude(ck, modelo, jpeg, pregunta);
+        if (ultimo != null) throw ultimo;
+        throw new Exception("para ver imágenes necesito unirme a Groq, que es gratis; dime «únete a Groq»");
     }
 
     // =====================================================================
@@ -331,13 +372,16 @@ public final class Centro implements HerramientasPC.Puente, VozPC.Oyente {
             case "volumen": return "volumen " + Json.numero(e, "nivel", 0) + " %";
             case "ubicacion": return "mira dónde estás";
             case "buscar_archivo": return "busca en su archivo «" + Json.texto(e, "consulta", "") + "»";
+            case "modo_burbuja": return Json.si(e, "activar", true) ? "modo burbuja" : "quita la burbuja";
+            case "ver_pantalla": return "mira la pantalla";
             case "linterna":
             case "llamar":
             case "leer_mensajes":
             case "responder_mensaje":
             case "buscar_contacto":
             case "ver_calendario":
-            case "crear_evento": return n.replace('_', ' ') + " (solo en el móvil)";
+            case "crear_evento":
+            case "usar_pantalla": return n.replace('_', ' ') + " (solo en el móvil)";
             default: return n;
         }
     }

@@ -155,6 +155,20 @@ public final class FlotantePC {
         activa = quiere;
     }
 
+    /** Esconde un momento la burbuja y el bocadillo (para la captura de pantalla). */
+    void esconde(boolean si) {
+        if (si) {
+            escondida = w.isVisible();
+            w.setVisible(false);
+            boc.setVisible(false);
+        } else if (escondida) {
+            escondida = false;
+            w.setVisible(true);
+        }
+    }
+
+    private boolean escondida;
+
     public boolean visible() {
         return w.isVisible();
     }

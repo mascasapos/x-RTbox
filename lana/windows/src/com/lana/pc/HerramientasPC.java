@@ -29,12 +29,18 @@ public final class HerramientasPC implements Agente.Ejecutor {
 
     /** Herramientas del movil que en el PC no existen (la IA no las ve). */
     public static final java.util.Set<String> NO_HAY = new java.util.HashSet<>(java.util.Arrays.asList(
-            "linterna", "llamar", "leer_mensajes", "responder_mensaje", "buscar_contacto", "ver_calendario", "crear_evento"));
+            "linterna", "llamar", "leer_mensajes", "responder_mensaje", "buscar_contacto", "ver_calendario", "crear_evento", "usar_pantalla"));
 
     private final Puente puente;
     private final Alarmas alarmas;
     Agente.Memoria memoria;
     Archivo archivo;
+    /** Modo burbuja (lo pone Lana): true flotar, false quitarla; devuelve si lo ha hecho. */
+    volatile java.util.function.Function<Boolean, Boolean> flota;
+    /** Esconde (true) o vuelve a mostrar (false) las ventanas de L.A.N.A para la captura. */
+    volatile java.util.function.Consumer<Boolean> esconde;
+    /** Quien mira las capturas (una IA con vision). */
+    volatile com.lana.asistente.Vista.Ojos ojos;
 
     public HerramientasPC(Puente p, Alarmas a) {
         puente = p;
@@ -76,6 +82,16 @@ public final class HerramientasPC implements Agente.Ejecutor {
                 List<Archivo.Entrada> l = archivo.busca(t(e, "consulta"), dias > 0 ? ahora - dias * 86400_000L : 0, ahora, 8);
                 return l.isEmpty() ? "No hay nada sobre eso en el archivo." : Archivo.cuenta(l);
             }
+            case "modo_burbuja": {
+                boolean activar = Json.si(e, "activar", true);
+                if (flota == null || !flota.apply(activar)) return activar ? "No me he podido poner en burbuja: hace falta el micrófono." : "Hecho.";
+                if (!activar) return "Burbuja quitada.";
+                String app = t(e, "abrir");
+                return "Hecho: ya estoy en modo burbuja, flotando encima de tus ventanas. Haz clic en mí para hablarme y arrástrame donde quieras."
+                        + (app.isEmpty() ? "" : " " + abrir(app));
+            }
+            case "ver_pantalla": return verPantalla(t(e, "pregunta"));
+            case "usar_pantalla": return "En el PC todavía no me muevo por la pantalla: eso lo hago en el móvil.";
             case "linterna": return "En el PC no hay linterna.";
             case "llamar": return "Desde el PC no puedo hacer llamadas: eso lo hago en el móvil.";
             case "leer_mensajes":
@@ -84,6 +100,41 @@ public final class HerramientasPC implements Agente.Ejecutor {
             case "ver_calendario":
             case "crear_evento": return "En el PC no tengo tu agenda: eso lo hago desde el móvil.";
             default: return "No sé hacer «" + n + "» en el PC.";
+        }
+    }
+
+    // ---------------- ver la pantalla: una captura que mira una IA con vision ----------------
+    private String verPantalla(String pregunta) {
+        com.lana.asistente.Vista.Ojos o = ojos;
+        if (o == null) return "Para ver la pantalla necesito un cerebro que vea imágenes, como Groq (gratis).";
+        byte[] jpeg;
+        try {
+            if (esconde != null) esconde.accept(true);
+            Thread.sleep(400);
+            java.awt.Rectangle r = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().getDefaultScreenDevice().getDefaultConfiguration().getBounds();
+            java.awt.image.BufferedImage im = new java.awt.Robot().createScreenCapture(r);
+            float k = 1600f / Math.max(im.getWidth(), im.getHeight());
+            if (k < 1) {
+                java.awt.image.BufferedImage p = new java.awt.image.BufferedImage(Math.round(im.getWidth() * k), Math.round(im.getHeight() * k), java.awt.image.BufferedImage.TYPE_INT_RGB);
+                java.awt.Graphics2D g = p.createGraphics();
+                g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                g.drawImage(im, 0, 0, p.getWidth(), p.getHeight(), null);
+                g.dispose();
+                im = p;
+            }
+            java.io.ByteArrayOutputStream b = new java.io.ByteArrayOutputStream();
+            javax.imageio.ImageIO.write(im, "jpg", b);
+            jpeg = b.toByteArray();
+        } catch (Exception x) {
+            return "No he podido sacar la captura de la pantalla.";
+        } finally {
+            if (esconde != null) esconde.accept(false);
+        }
+        try {
+            return "Captura de la pantalla del PC.\nLO QUE SE VE EN LA CAPTURA: "
+                    + o.mira(jpeg, "leer".equals(pregunta) ? "Léeme en orden los textos importantes que se ven." : pregunta);
+        } catch (Exception x) {
+            return "No he podido analizar la captura: " + x.getMessage();
         }
     }
 
