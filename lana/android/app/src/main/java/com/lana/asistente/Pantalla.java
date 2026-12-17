@@ -214,17 +214,36 @@ public class Pantalla extends AccessibilityService {
     }
 
     private void busca(AccessibilityNodeInfo n, List<AccessibilityNodeInfo> out, int prof) {
-        if (n == null || prof > 40 || !n.isVisibleToUser()) return;
+        busca(n, out, prof, true);
+    }
+
+    private void busca(AccessibilityNodeInfo n, List<AccessibilityNodeInfo> out, int prof, boolean soloVisibles) {
+        if (n == null || prof > 40 || (soloVisibles && !n.isVisibleToUser())) return;
         out.add(n);
-        for (int i = 0; i < n.getChildCount(); i++) busca(n.getChild(i), out, prof + 1);
+        for (int i = 0; i < n.getChildCount(); i++) busca(n.getChild(i), out, prof + 1, soloVisibles);
+    }
+
+    /** Lo que se ve ahora (para saber si al deslizar ha cambiado algo). */
+    private String firma() {
+        AccessibilityNodeInfo r = raiz();
+        if (r == null) return "";
+        List<AccessibilityNodeInfo> todos = new ArrayList<>();
+        busca(r, todos, 0);
+        StringBuilder b = new StringBuilder();
+        for (AccessibilityNodeInfo n : todos) if (n.getText() != null) b.append(n.getText()).append('|');
+        return b.toString();
     }
 
     /** El elemento que mejor coincide con q entre los visibles, o null. */
     private AccessibilityNodeInfo encuentra(String q) {
+        return encuentra(q, true);
+    }
+
+    private AccessibilityNodeInfo encuentra(String q, boolean soloVisibles) {
         AccessibilityNodeInfo r = raiz();
         if (r == null) return null;
         List<AccessibilityNodeInfo> todos = new ArrayList<>();
-        busca(r, todos, 0);
+        busca(r, todos, 0, soloVisibles);
         AccessibilityNodeInfo mejor = null;
         int puntos = 0;
         for (AccessibilityNodeInfo n : todos) {
@@ -243,13 +262,25 @@ public class Pantalla extends AccessibilityService {
         if (q.isEmpty()) return "¿Qué pulso?";
         if (raiz() == null) return "No veo la pantalla.";
         AccessibilityNodeInfo mejor = encuentra(q);
-        // si no se ve, lo busca bajando un poco (como harias tu)
-        for (int i = 0; mejor == null && i < 4; i++) {
-            if (!desplaza(true)) break;
-            try {
-                Thread.sleep(700);
-            } catch (InterruptedException e) {
-                break;
+        // esta en la lista pero fuera de la vista: que la lista lo traiga
+        if (mejor == null) {
+            AccessibilityNodeInfo oculto = encuentra(q, false);
+            if (oculto != null) {
+                oculto.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId());
+                espera(700);
+                mejor = encuentra(q);
+            }
+        }
+        // si no, lo busca bajando un poco, como harias tu
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        for (int i = 0; mejor == null && i < 5; i++) {
+            String antes = firma();
+            desplaza(true);
+            espera(700);
+            if (firma().equals(antes)) {          // la lista no se ha movido: con el dedo
+                gesto(dm.widthPixels / 2, dm.heightPixels * 7 / 10, dm.widthPixels / 2, dm.heightPixels * 35 / 100, 400);
+                espera(800);
+                if (firma().equals(antes)) break;     // ya no baja mas
             }
             mejor = encuentra(q);
         }
@@ -261,6 +292,14 @@ public class Pantalla extends AccessibilityService {
         Rect b = new Rect();
         mejor.getBoundsInScreen(b);
         return gesto(b.centerX(), b.centerY(), b.centerX(), b.centerY(), 60) ? "Pulsado «" + visto + "»." : "No he podido pulsar «" + visto + "».";
+    }
+
+    private static void espera(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** Desplaza la lista mas grande de la pantalla; false si no hay ninguna que se mueva. */
@@ -285,7 +324,11 @@ public class Pantalla extends AccessibilityService {
     }
 
     private String desliza(boolean bajar) {
-        if (desplaza(bajar)) return bajar ? "Bajado." : "Subido.";
+        String antes = firma();
+        if (desplaza(bajar)) {
+            espera(500);
+            if (!firma().equals(antes)) return bajar ? "Bajado." : "Subido.";
+        }
         DisplayMetrics dm = getResources().getDisplayMetrics();
         int x = dm.widthPixels / 2, y1 = dm.heightPixels * 7 / 10, y2 = dm.heightPixels * 3 / 10;
         boolean ok = bajar ? gesto(x, y1, x, y2, 350) : gesto(x, y2, x, y1, 350);
