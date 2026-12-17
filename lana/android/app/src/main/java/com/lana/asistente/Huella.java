@@ -39,6 +39,7 @@ public final class Huella {
         public float nivel = -99;                       // dBFS medio de la voz
         public float saturado;                          // fraccion de muestras al tope
         public int desde, hasta;                        // donde esta la voz (muestras)
+        public float ruido = -99;                       // dBFS del fondo
 
         void suma(Frase o) {
             n += o.n;
@@ -161,6 +162,7 @@ public final class Huella {
         Arrays.sort(orden);
         double suelo = orden[(int) (0.10 * (nfr - 1))], pico = orden[(int) (0.98 * (nfr - 1))];
         double umbral = Math.max(Math.max(suelo + 12, pico - 22), -62);
+        f.ruido = (float) suelo;
         double[] re = new double[NFFT], im = new double[NFFT], pot = new double[NFFT / 2 + 1], lm = new double[NMEL];
         // ruido de fondo: espectro medio de los tramos mas silenciosos (se resta a los de voz)
         double[] ruido = new double[NFFT / 2 + 1];
@@ -320,6 +322,7 @@ public final class Huella {
     /** Lo que le falta a una frase para servir. null si vale. */
     public static String problema(Frase f, boolean registro) {
         if (f.saturado > 0.02) return "Te oigo saturado: aléjate un poco del móvil.";
+        if (f.n > 0 && f.nivel - f.ruido < 14) return "Hay mucho ruido: acércate el móvil a la boca y repítelo.";
         if (f.segundos < (registro ? 1.2f : 0.45f) || f.n < 10) return "No te he oído bien.";
         if (f.nivel < -50) return "Te oigo muy flojito: habla un poco más alto o más cerca.";
         if (registro && f.nt < 20) return "No te he oído bien: lee la frase con tu voz normal.";
@@ -331,9 +334,9 @@ public final class Huella {
     // ------------------------------------------------------------------
     /** Umbrales del oido neuronal (coseno) segun la exigencia: flexible, normal, estricta. */
     static final double[] UMBRAL_RED = {
-            Double.parseDouble(System.getProperty("huella.red0", "0.40")),
-            Double.parseDouble(System.getProperty("huella.red1", "0.48")),
-            Double.parseDouble(System.getProperty("huella.red2", "0.58"))};
+            Double.parseDouble(System.getProperty("huella.red0", "0.42")),
+            Double.parseDouble(System.getProperty("huella.red1", "0.50")),
+            Double.parseDouble(System.getProperty("huella.red2", "0.60"))};
     static final double PISO_RED = 0.30, PISO_CLASICO = 0.03;
 
     public static final class Perfil {
@@ -449,7 +452,7 @@ public final class Huella {
                     continue;
                 }
                 List<Object> x = new ArrayList<>();
-                for (float c : v) x.add(Math.round(c * 1e5) / 1e5);
+                for (float c : v) x.add(Math.round(c * 1e4) / 1e4);
                 vs.add(x);
             }
             return Json.escribe(Json.mapa("v", 2L, "reg", (long) registradas, "frases", l, "red", vs));
@@ -496,9 +499,12 @@ public final class Huella {
     public static int intrusa(Perfil p) {
         if (p.usaRed()) {
             double[] r = p.cruzadasRed();
+            double[] o = r.clone();
+            Arrays.sort(o);
+            double mediana = o[o.length / 2];
             int peor = -1;
             for (int i = 0; i < r.length; i++)
-                if (!Double.isNaN(r[i]) && r[i] < PISO_RED + 0.05 && (peor < 0 || r[i] < r[peor])) peor = i;
+                if (!Double.isNaN(r[i]) && r[i] < Math.min(0.55, mediana - 0.2) && (peor < 0 || r[i] < r[peor])) peor = i;
             return peor;
         }
         double[] d = p.cruzadas();
@@ -541,6 +547,12 @@ public final class Huella {
     /** exigencia: 0 flexible, 1 normal, 2 estricta. vector: el de la red (null si no hay). */
     public static Veredicto comprueba(Perfil p, Frase f, float[] vector, int exigencia) {
         Veredicto v = new Veredicto();
+        if (p.usaRed() && vector == null && f.n == 0) {   // ni una pizca de voz: no se puede comprobar
+            v.red = true;
+            v.umbral = umbralRed(p, exigencia);
+            v.valor = 0;
+            return v;
+        }
         if (vector != null && p.usaRed()) {
             v.red = true;
             v.umbral = umbralRed(p, exigencia);

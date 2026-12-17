@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Instala L.A.N.A en el emulador, abre sus pantallas y saca capturas (y los errores, si los hay).
 set -u
+FALLOS=0
 APK=lana-out/LANA.apk
 OUT=lana-out/capturas
 mkdir -p "$OUT"
@@ -26,6 +27,64 @@ adb shell input text "hola%slana" || true
 adb shell input keyevent 66 || true
 sleep 3
 adb exec-out screencap -p > "$OUT/5-sin-clave.png"
+
+# --- modo conversacion: la burbuja 暴 (moneda de 1 euro), se arrastra y recuerda su sitio
+posicion() { adb logcat -d -s LANA-voz:I | grep "burbuja en" | tail -1 | sed 's/.*burbuja en \([0-9]*\) \([0-9]*\).*/\1 \2/'; }
+foto 6-charla charla
+P1=$(posicion); echo "burbuja al abrir: $P1"
+if [ -n "$P1" ]; then
+  set -- $P1
+  adb shell input swipe "$1" "$2" 260 820 900
+  sleep 2
+  adb exec-out screencap -p > "$OUT/7-burbuja-movida.png"
+  P2=$(posicion); echo "burbuja movida: $P2"
+  foto 8-burbuja-recordada charla
+  P3=$(posicion); echo "burbuja al reabrir: $P3"
+  echo "abrir: $P1 | movida: $P2 | reabrir: $P3" > "$OUT/burbuja.txt"
+  set -- $P2 $P3
+  if [ "$P1" = "$P2" ] || [ $(( ($1-$3)*($1-$3) + ($2-$4)*($2-$4) )) -gt 400 ]; then
+    echo "::error::La burbuja no se ha movido o no recuerda su sitio ($P1 -> $P2 -> $P3)"; FALLOS=1
+  fi
+else
+  echo "::error::No encuentro la burbuja"; FALLOS=1
+fi
+adb logcat -d -s LANA-voz:I | grep "diametro" | tail -1 >> "$OUT/burbuja.txt"
+
+# --- protocolo de voz con voces reales de fichero: registro (dueno), dueno y otra persona
+V=lana-out/voces/reales
+if [ -f "$V/nicolas-reg1.wav" ]; then
+  adb shell pm grant com.lana.asistente android.permission.RECORD_AUDIO || true
+  D=/sdcard/Android/data/com.lana.asistente/files/voces
+  adb shell mkdir -p "$D"
+  for i in 1 2 3 4 5 6; do adb push "$V/nicolas-reg$i.wav" "$D/dueno-reg$i.wav" > /dev/null; done
+  adb push "$V/nicolas-pru1.wav" "$D/dueno-pru.wav" > /dev/null
+  adb push "$V/george-pru1.wav" "$D/intruso-pru.wav" > /dev/null
+  adb shell ls -la "$D"
+  adb shell am start -S -W -n com.lana.asistente/.MainActivity --es prueba_voz registro
+  sleep 9
+  adb exec-out screencap -p > "$OUT/9-registro.png"
+  for k in $(seq 1 30); do adb logcat -d -s LANA-voz:I | grep -q "perfil creado" && break; sleep 2; done
+  sleep 2
+  adb exec-out screencap -p > "$OUT/10-registro-hecho.png"
+  adb shell am start -S -W -n com.lana.asistente/.MainActivity --es prueba_voz dueno
+  for k in $(seq 1 15); do adb logcat -d -s LANA-voz:I | grep -q "comprueba:" && break; sleep 1; done
+  sleep 2
+  adb exec-out screencap -p > "$OUT/11-dueno.png"
+  N=$(adb logcat -d -s LANA-voz:I | grep -c "comprueba:")
+  adb shell am start -S -W -n com.lana.asistente/.MainActivity --es prueba_voz intruso
+  for k in $(seq 1 15); do [ "$(adb logcat -d -s LANA-voz:I | grep -c "comprueba:")" -gt "$N" ] && break; sleep 1; done
+  sleep 2
+  adb exec-out screencap -p > "$OUT/12-intruso.png"
+  adb logcat -d -s LANA-voz:* LANA-oido:* > "$OUT/voz.txt"
+  cat "$OUT/voz.txt" | grep -v "^-" | tail -40
+  grep -q "perfil creado" "$OUT/voz.txt" || { echo "::error::El registro de voz no ha terminado"; FALLOS=1; }
+  grep "comprueba:" "$OUT/voz.txt" | head -1 | grep -q "ACEPTA" || { echo "::error::No ha reconocido al dueno"; FALLOS=1; }
+  grep "comprueba:" "$OUT/voz.txt" | sed -n 2p | grep -q "rechaza" || { echo "::error::Ha aceptado a otra persona"; FALLOS=1; }
+  grep -q "oido neuronal listo" "$OUT/voz.txt" || echo "::warning::El oido neuronal no ha cargado en el emulador"
+else
+  echo "::warning::Sin voces de prueba"
+fi
+
 adb logcat -d > "$OUT/logcat.txt"
 if grep -E "FATAL EXCEPTION|AndroidRuntime: Process: com.lana" "$OUT/logcat.txt" > "$OUT/errores.txt"; then
   echo "::error::L.A.N.A se ha cerrado en el emulador"
@@ -35,3 +94,4 @@ fi
 echo "Sin cierres" > "$OUT/errores.txt"
 pidof_lana=$(adb shell pidof com.lana.asistente || true)
 echo "L.A.N.A sigue viva: pid ${pidof_lana:-ninguno}"
+exit $FALLOS

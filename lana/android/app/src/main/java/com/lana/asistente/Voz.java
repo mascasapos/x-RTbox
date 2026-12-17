@@ -8,6 +8,8 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.os.Handler;
+import android.os.Looper;
 
 import java.util.ArrayList;
 import java.util.Locale;
@@ -33,6 +35,8 @@ public class Voz {
     private final StringBuilder pendiente = new StringBuilder();
     private int pendientes = 0;
     private int n = 0;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private Runnable alCallar;
 
     public Voz(Context c, Oyente o) {
         ctx = c;
@@ -52,7 +56,10 @@ public class Voz {
                 public void onDone(String id) {
                     synchronized (Voz.this) {
                         pendientes = Math.max(0, pendientes - 1);
-                        if (pendientes == 0) oyente.hablando(false);
+                        if (pendientes == 0) {
+                            oyente.hablando(false);
+                            avisaCallada();
+                        }
                     }
                 }
 
@@ -160,6 +167,35 @@ public class Voz {
         pendiente.setLength(0);
     }
 
+    /** Dice una frase entera. */
+    public synchronized void dice(String frase) {
+        di(frase);
+    }
+
+    /** Ejecuta r (en el hilo principal) cuando acabe de hablar; si no habla, enseguida. Nunca espera mas de lo razonable. */
+    public synchronized void alCallar(Runnable r, int caracteres) {
+        alCallar = r;
+        if (pendientes == 0 || !ttsListo) {
+            avisaCallada();
+            return;
+        }
+        ui.postDelayed(() -> {
+            synchronized (Voz.this) {
+                if (alCallar == r) avisaCallada();
+            }
+        }, 2500 + 80L * caracteres);
+    }
+
+    private void avisaCallada() {
+        Runnable r = alCallar;
+        alCallar = null;
+        if (r != null) ui.postDelayed(r, 250);   // un respiro para que el altavoz no se cuele en el microfono
+    }
+
+    public synchronized boolean habla() {
+        return pendientes > 0;
+    }
+
     private void di(String frase) {
         String f = frase.replaceAll("[*_#`>|]", " ").replaceAll("https?://\\S+", "").trim();
         if (f.isEmpty() || !ttsListo) return;
@@ -168,6 +204,7 @@ public class Voz {
     }
 
     public synchronized void calla() {
+        alCallar = null;
         pendiente.setLength(0);
         if (tts != null && ttsListo) tts.stop();
         if (pendientes > 0) {

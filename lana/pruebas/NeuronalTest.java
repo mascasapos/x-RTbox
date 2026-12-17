@@ -43,9 +43,15 @@ public class NeuronalTest {
             double[] cr = perfil.cruzadasRed();
             StringBuilder own = new StringBuilder(), oth = new StringBuilder();
             double maxAjena = -1;
+            int repite = 0;
             for (String q : gente)
                 for (int i = 1; i <= 8; i++) {
                     Object[] a = analiza(d, q + "-pru" + i);
+                    // como en la app: si la frase no vale (ruido, muy corta) se pide repetirla, no se juzga
+                    if (Huella.problema((Huella.Frase) a[0], false) != null) {
+                        repite++;
+                        continue;
+                    }
                     for (int ex = 0; ex < 3; ex++) {
                         Huella.Veredicto v = Huella.comprueba(perfil, (Huella.Frase) a[0], (float[]) a[1], ex);
                         int k = q.equals(p) ? 0 : 2;
@@ -62,8 +68,8 @@ public class NeuronalTest {
                         }
                     }
                 }
-            System.out.printf(Locale.ROOT, "%-9s cruzadas %s | umbral normal %.2f | propias %s| ajena max %.2f%n", p,
-                    Arrays.toString(Arrays.stream(cr).map(x -> Math.round(x * 100) / 100.0).toArray()), Huella.umbralRed(perfil, 1), own, maxAjena);
+            System.out.printf(Locale.ROOT, "%-9s cruzadas %s | umbral normal %.2f | propias %s| ajena max %.2f | piden repetir %d%n", p,
+                    Arrays.toString(Arrays.stream(cr).map(x -> Math.round(x * 100) / 100.0).toArray()), Huella.umbralRed(perfil, 1), own, maxAjena, repite);
         }
         String[] nom = {"flexible", "normal", "estricta"};
         for (int ex = 0; ex < 3; ex++)
@@ -97,14 +103,16 @@ public class NeuronalTest {
         System.out.println("== voces sinteticas (flite)");
         int[][] r = evalua(new File(a[1]), new String[]{"A", "B", "C", "D", "E", "F"}, propias, ajenas);
         tabla(propias, ajenas);
-        ok(r[1][0] >= 0.85 * r[1][1], "flite, normal: acepta al dueno en el 85 % o mas");
-        ok(r[1][2] <= 0.02 * r[1][3], "flite, normal: acepta a otros en el 2 % o menos");
+        ok(r[1][0] >= 0.90 * r[1][1], "flite, normal: acepta al dueno en el 90 % o mas");
+        ok(r[1][2] <= 0.03 * r[1][3], "flite, normal: acepta a otros en el 3 % o menos (E y F son A y C con otra garganta)");
+        ok(r[2][2] == 0, "flite, estricta: no acepta a nadie mas");
         if (a.length > 2 && new File(a[2]).isDirectory()) {
             List<Double> p2 = new ArrayList<>(), a2 = new ArrayList<>();
             System.out.println("== voces reales (free-spoken-digit-dataset: 6 hombres diciendo cifras)");
             int[][] r2 = evalua(new File(a[2]), new String[]{"george", "jackson", "lucas", "nicolas", "theo", "yweweler"}, p2, a2);
             tabla(p2, a2);
-            ok(r2[1][2] <= 0.10 * r2[1][3], "reales, normal: acepta a otros en el 10 % o menos");
+            ok(r2[1][0] >= 0.80 * r2[1][1], "reales, normal: acepta al dueno en el 80 % o mas de las frases que valen");
+            ok(r2[1][2] <= 0.02 * r2[1][3], "reales, normal: acepta a otros en el 2 % o menos");
         }
 
         // el perfil con vectores se guarda y se lee igual

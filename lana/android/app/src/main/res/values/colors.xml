@@ -7,4 +7,6 @@
     <color name="tinta2">#FF6A6962</color>
     <color name="fantasma">#FFC6C4BB</color>
     <color name="linea">#FF3A3A36</color>
+    <!-- modo conversacion: el mismo papel, un punto mas apagado -->
+    <color name="tenue">#FFBDBBB3</color>
 </resources>

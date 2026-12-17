@@ -1,4 +1,5 @@
 import com.lana.asistente.Huella;
+import com.lana.asistente.Ordenes;
 
 import java.io.File;
 import java.nio.ByteBuffer;
@@ -136,6 +137,16 @@ public class HuellaTest {
         short[] alto = wav(new File(d, "A-pru1.wav"));
         for (int i = 0; i < alto.length; i++) alto[i] = (short) Math.max(-32768, Math.min(32767, alto[i] * 40));
         ok(Huella.problema(Huella.analiza(alto, alto.length), false).contains("saturado"), "avisa si la voz llega saturada");
+
+        // ordenes de voz que atiende ella sola
+        String[] registro = {"Lana inicia registro de voz", "lana, inicia registro de voz.", "Lana inicia el registro de voz",
+                "Laná, empieza el registro de voz", "registra mi voz", "Lana aprende mi voz por favor", "Ana inicia registro de voz",
+                "LANA INICIA REGISTRO DE VOZ", "lana inicia mi huella de voz"};
+        for (String o : registro) ok(Ordenes.de(o) == Ordenes.REGISTRO, "registro: «" + o + "»");
+        String[] borrar = {"Lana borra el registro de voz", "elimina mi registro de voz", "olvida mi huella de voz"};
+        for (String o : borrar) ok(Ordenes.de(o) == Ordenes.BORRAR_REGISTRO, "borrar: «" + o + "»");
+        String[] nada = {"pon una alarma a las siete", "lana qué es el registro de voz", "registro de la propiedad", "sube la voz", ""};
+        for (String o : nada) ok(Ordenes.de(o) == Ordenes.NINGUNA, "nada: «" + o + "»");
 
         System.out.println(fallos == 0 ? "HuellaTest: todo bien" : "HuellaTest: " + fallos + " fallos");
         System.exit(fallos == 0 ? 0 : 1);

@@ -19,14 +19,18 @@ import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.method.LinkMovementMethod;
 import android.text.style.URLSpan;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -36,6 +40,10 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.text.SimpleDateFormat;
@@ -81,6 +89,33 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     private Hecho alPermiso, alVolver;
     private String accesoAlVolver;
 
+    // ---- oido propio, huella de voz y registro
+    static final String TAG = "LANA-voz";
+    private Oido oido;
+    private final ExecutorService hiloVoz = Executors.newSingleThreadExecutor();
+    private final Object cerrojoRed = new Object();
+    private volatile VozNeuronal red;
+    private volatile boolean redProbada;
+    private Huella.Perfil perfil;
+    private boolean perfilLeido, avisadoSinTuberia;
+    private boolean registrando, regEnPausa;
+    private final ArrayDeque<Integer> regPendientes = new ArrayDeque<>();
+    private Huella.Frase[] regFrases;
+    private float[][] regVectores;
+    private int regFallos, regRepeticiones;
+    private String prueba;          // modo de prueba de voz (ficheros en vez de microfono)
+
+    // ---- modo conversacion (pantalla tenue con la burbuja)
+    static final String PISTA = "TOCA LA BURBUJA PARA HABLAR · ARRÁSTRALA PARA MOVERLA";
+    private View escenario;
+    private TextView escEstado, escAviso, escTu, escLana, escPista;
+    private ScrollView escScroll;
+    private Burbuja burbuja;
+    private boolean enEscena;
+    private final Runnable salida = () -> {
+        if (puedeSalir()) ocultaEscena();
+    };
+
     // =====================================================================
     //  Arranque
     // =====================================================================
@@ -114,15 +149,37 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         btnAccesos.setOnClickListener(v -> panelAccesos());
         findViewById(R.id.btnAjustes).setOnClickListener(v -> ajustes());
         voz = new Voz(this, this);
+        oido = new Oido(this);
+        preparaEscena();
         creaAgente();
         estado("espera");
-        String d = getIntent().getStringExtra("demo");
+        hiloVoz.execute(this::cargaRed);          // el oido neuronal se prepara en segundo plano
+        String d = getIntent().getStringExtra("demo"), pv = getIntent().getStringExtra("prueba_voz");
         if (d != null) {
             demo(d);
+        } else if (pv != null) {
+            pruebaVoz(pv);
         } else {
             cargaPantalla();
             if (!Accesos.tiene(this, Accesos.CLAUDE)) bienvenida();
         }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (registrando) cancelaRegistro();
+        if (oido.escuchando()) {
+            oido.cancela();
+            escuchando = false;
+            estado(ocupado ? "piensa" : "espera");
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (enEscena) sal();
+        else super.onBackPressed();
     }
 
     @Override
@@ -140,7 +197,9 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     @Override
     protected void onDestroy() {
         voz.cierra();
+        oido.cancela();
         hilo.shutdownNow();
+        hiloVoz.shutdownNow();
         super.onDestroy();
     }
 
@@ -168,6 +227,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         switch (q) {
             case "escucha": activo = 1; break;
             case "piensa": activo = 2; break;
+            case "comprueba": activo = 2; piensa = "声紋\nCOMPRUEBA"; break;
             case "busca": activo = 2; piensa = "検索\nBUSCA"; break;
             case "usa": activo = 2; piensa = "操作\nACTÚA"; break;
             case "habla": activo = 3; break;
@@ -179,6 +239,13 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
             boolean on = i == activo;
             t.setBackgroundResource(on ? R.drawable.lleno : R.drawable.borde_flojo);
             t.setTextColor(getColor(on ? R.color.fondo : R.color.fantasma));
+        }
+        String[] txt = {"待機\nESPERA", "聴取\nESCUCHA", piensa, "発話\nHABLA"};
+        escEstado.setText(txt[activo]);
+        burbuja.modo(activo == 1 ? Burbuja.Modo.ESCUCHA : activo == 2 ? Burbuja.Modo.PIENSA : activo == 3 ? Burbuja.Modo.HABLA : Burbuja.Modo.ESPERA);
+        if (enEscena) {
+            if (activo == 0) programaSalida();
+            else ui.removeCallbacks(salida);
         }
     }
 
@@ -351,6 +418,14 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     private void envia(String texto) {
         final String t = texto.trim();
         if (t.isEmpty() || ocupado) return;
+        int orden = Ordenes.de(t);
+        if (orden != Ordenes.NINGUNA) {           // el registro de voz lo lleva ella sola, sin Claude
+            entrada.setText("");
+            anotaYo(t, true);
+            if (orden == Ordenes.REGISTRO) iniciaRegistro();
+            else pideBorrarRegistro();
+            return;
+        }
         if (!Accesos.tiene(this, Accesos.CLAUDE)) {
             if (tarjetaClaude != null) {   // ya hay una pidiendolo: se ensena esa
                 scroll.post(() -> scroll.smoothScrollTo(0, tarjetaClaude.getTop()));
@@ -364,6 +439,10 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         entrada.setText("");
         voz.calla();
         anotaYo(t, true);
+        muestraEscena();
+        escAviso.setVisibility(View.GONE);
+        escTu.setText("TÚ ◂ " + t);
+        escLana.setText("");
         ocupado = true;
         btnEnviar.setText("停止\nPARAR");
         respuesta = null;
@@ -382,6 +461,8 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                     if (respuesta == null) respuesta = anotaLana("", false);
                     respuesta.append(trozo);
                     abajo();
+                    escLana.append(trozo);
+                    escScroll.post(() -> escScroll.fullScroll(View.FOCUS_DOWN));
                 });
             }
 
@@ -391,6 +472,8 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                     if (respuesta != null && respuesta.length() > 0) pantalla.add(new String[]{"lana", respuesta.getText().toString()});
                     respuesta = null;
                     anotaAccion(describe(nombre, entrada), true);
+                    aviso("▸▸ " + describe(nombre, entrada).toUpperCase(ES));
+                    if (escLana.length() > 0) escLana.append("\n\n");
                 });
             }
 
@@ -413,6 +496,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                     if (respuesta != null && respuesta.length() > 0) pantalla.add(new String[]{"lana", respuesta.getText().toString()});
                     respuesta = null;
                     anotaError(m, true);
+                    escLana.setText(m);
                     termina();
                 });
             }
@@ -463,31 +547,67 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     //  Voz
     // =====================================================================
     private void microfono() {
+        if (registrando) {
+            if (oido.escuchando()) oido.para();
+            else if (regEnPausa) {
+                regEnPausa = false;
+                siguienteFrase();
+            }
+            return;
+        }
+        if (oido.escuchando()) {
+            oido.para();
+            return;
+        }
         if (escuchando) {
             voz.dejaDeOir();
             escuchando = false;
             estado(ocupado ? "piensa" : "espera");
             return;
         }
-        if (ocupado) return;
+        if (ocupado) {
+            burbuja.sacude();
+            return;
+        }
         if (!Accesos.tiene(this, Accesos.MICROFONO)) {
-            tarjetaAcceso(Accesos.MICROFONO, "Para escucharte cuando pulses HABLAR.", si -> {
+            tarjetaAcceso(Accesos.MICROFONO, "Para escucharte cuando pulses HABLAR o toques mi burbuja.", si -> {
                 if (si) microfono();
             });
             return;
         }
+        voz.calla();
+        muestraEscena();
+        if (prueba != null || usaTuberia()) escuchaOrden();
+        else escuchaSistema();
+    }
+
+    /** ¿Puedo grabar yo y pasarle el audio al reconocimiento del movil? (Android 13+) */
+    private boolean usaTuberia() {
+        return Oido.puedeTranscribir(this) && !prefs.getBoolean("sin_tuberia", false);
+    }
+
+    /** Moviles antiguos: escucha el reconocimiento de voz del sistema (no se puede comprobar quien habla). */
+    private void escuchaSistema() {
         if (!voz.puedeOir()) {
             Toast.makeText(this, "Este móvil no tiene reconocimiento de voz (instala la app de Google).", Toast.LENGTH_LONG).show();
             return;
         }
+        if (perfil() != null && !avisadoSinTuberia) {
+            avisadoSinTuberia = true;
+            anotaAccion("en este móvil no puedo comprobar tu voz al escucharte", false);
+        }
         escuchando = true;
         estado("escucha");
+        escTu.setText("");
         voz.escucha();
     }
 
     @Override
     public void oyendo(String parcial) {
-        ui.post(() -> entrada.setText(parcial));
+        ui.post(() -> {
+            entrada.setText(parcial);
+            escTu.setText("TÚ ◂ " + parcial);
+        });
     }
 
     @Override
@@ -495,6 +615,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         ui.post(() -> {
             escuchando = false;
             estado("espera");
+            entrada.setText("");
             envia(frase);
         });
     }
@@ -504,7 +625,8 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         ui.post(() -> {
             escuchando = false;
             estado(ocupado ? "piensa" : "espera");
-            Toast.makeText(this, porque, Toast.LENGTH_SHORT).show();
+            if (enEscena) aviso(porque);
+            else Toast.makeText(this, porque, Toast.LENGTH_SHORT).show();
         });
     }
 
@@ -561,6 +683,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
     //  Tarjetas: pedir acceso y confirmar
     // =====================================================================
     private LinearLayout tarjeta(String cabecera) {
+        if (enEscena) ocultaEscena();          // las tarjetas se ven y se pulsan en la pantalla normal
         LinearLayout t = new LinearLayout(this);
         t.setOrientation(LinearLayout.VERTICAL);
         t.setBackgroundResource(R.drawable.caja);
@@ -1021,6 +1144,62 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         l.addView(hablar, anchoTotal(10));
         l.addView(web);
 
+        final AlertDialog[] dd = new AlertDialog[1];
+        l.addView(etiqueta("TU VOZ (SOLO TE HACE CASO A TI)", R.color.tinta2, 11), anchoTotal(16));
+        Huella.Perfil pv = perfil();
+        String estadoVoz;
+        if (pv == null) estadoVoz = "Sin registrar. Di «Lana, inicia registro de voz» y lee seis frases.";
+        else {
+            int aprendidas = pv.frases.size() - pv.registradas;
+            estadoVoz = "Registrada con " + pv.registradas + " frases" + (aprendidas > 0 ? " y " + aprendidas + " aprendidas al usarla" : "") + ". "
+                    + (red != null && pv.usaRed() ? "Oído neuronal, en el móvil." : "Oído clásico (menos fino que el neuronal).");
+        }
+        if (prefs.getBoolean("sin_tuberia", false))
+            estadoVoz += " Este móvil no deja comprobar la voz al escuchar: ahora escucho sin comprobar.";
+        TextView ev = parrafo(estadoVoz, 13, R.color.tinta);
+        ev.setPadding(0, dp(4), 0, 0);
+        l.addView(ev);
+        RadioGroup exig = new RadioGroup(this);
+        String[] nombresEx = {"Flexible (te reconoce casi siempre)", "Normal", "Estricta (si hay voces parecidas cerca)"};
+        RadioButton[] rex = new RadioButton[3];
+        for (int i = 0; i < 3; i++) {
+            rex[i] = new RadioButton(this);
+            rex[i].setText(nombresEx[i]);
+            rex[i].setTextColor(getColor(R.color.tinta));
+            exig.addView(rex[i]);
+        }
+        rex[Math.max(0, Math.min(2, prefs.getInt("exigencia", 1)))].setChecked(true);
+        l.addView(exig);
+        TextView regVoz = boton(pv == null ? "REGISTRAR MI VOZ" : "REPETIR EL REGISTRO DE VOZ", pv == null);
+        l.addView(regVoz, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)) {{
+            topMargin = dp(6);
+        }});
+        regVoz.setOnClickListener(v -> {
+            if (dd[0] != null) dd[0].dismiss();
+            iniciaRegistro();
+        });
+        if (pv != null) {
+            TextView borraVoz = boton("BORRAR REGISTRO DE VOZ", false);
+            l.addView(borraVoz, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)) {{
+                topMargin = dp(8);
+            }});
+            borraVoz.setOnClickListener(v -> {
+                if (dd[0] != null) dd[0].dismiss();
+                pideBorrarRegistro();
+            });
+        }
+        if (prefs.getBoolean("sin_tuberia", false)) {
+            TextView otraVez = boton("VOLVER A PROBAR LA COMPROBACIÓN DE VOZ", false);
+            l.addView(otraVez, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)) {{
+                topMargin = dp(8);
+            }});
+            otraVez.setOnClickListener(v -> {
+                prefs.edit().putBoolean("sin_tuberia", false).apply();
+                otraVez.setText("✓ LO PROBARÉ LA PRÓXIMA VEZ");
+            });
+        }
+        l.addView(etiqueta("MEMORIA Y CONVERSACIÓN", R.color.tinta2, 11), anchoTotal(16));
+
         TextView memoria = boton("VER LO QUE RECUERDA", false), borraConv = boton("BORRAR LA CONVERSACIÓN", false), borraMem = boton("BORRAR SU MEMORIA", false);
         for (TextView b : new TextView[]{memoria, borraConv, borraMem}) l.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)) {{
             topMargin = dp(8);
@@ -1042,7 +1221,7 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
 
         ScrollView sv = new ScrollView(this);
         sv.addView(l);
-        new AlertDialog.Builder(this).setTitle("設定 · AJUSTES").setView(sv)
+        dd[0] = new AlertDialog.Builder(this).setTitle("設定 · AJUSTES").setView(sv)
                 .setPositiveButton("GUARDAR", (d, w) -> {
                     SharedPreferences.Editor e = prefs.edit();
                     e.putString("nombre", nombre.getText().toString().trim());
@@ -1051,11 +1230,518 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                     e.putString("esfuerzo", rap.isChecked() ? "low" : "medium");
                     e.putBoolean("voz", hablar.isChecked());
                     e.putBoolean("web", web.isChecked());
+                    e.putInt("exigencia", rex[0].isChecked() ? 0 : rex[2].isChecked() ? 2 : 1);
                     e.apply();
                     if (!hablar.isChecked()) voz.calla();
                     if (!ocupado) creaAgente();
                 })
                 .setNegativeButton("CANCELAR", null).show();
+    }
+
+    // =====================================================================
+    //  Modo conversacion: pantalla tenue, brillo mas bajo y la burbuja 暴
+    // =====================================================================
+    private void preparaEscena() {
+        escenario = findViewById(R.id.escenario);
+        escEstado = findViewById(R.id.escEstado);
+        escAviso = findViewById(R.id.escAviso);
+        escTu = findViewById(R.id.escTu);
+        escLana = findViewById(R.id.escLana);
+        escPista = findViewById(R.id.escPista);
+        escScroll = findViewById(R.id.escScroll);
+        burbuja = new Burbuja(this);
+        ((FrameLayout) escenario).addView(burbuja, Burbuja.medidas(burbuja));
+        burbuja.coloca(prefs.getFloat("burbuja_x", 0.5f), prefs.getFloat("burbuja_y", 0.74f));
+        burbuja.alMover((x, y) -> {
+            prefs.edit().putFloat("burbuja_x", x).putFloat("burbuja_y", y).apply();
+            logBurbuja();
+        });
+        burbuja.setOnClickListener(v -> microfono());
+        findViewById(R.id.escSalir).setOnClickListener(v -> sal());
+        findViewById(R.id.escEscribir).setOnClickListener(v -> {
+            sal();
+            entrada.requestFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(entrada, InputMethodManager.SHOW_IMPLICIT);
+        });
+    }
+
+    private void logBurbuja() {
+        int[] p = new int[2];
+        burbuja.getLocationOnScreen(p);
+        Log.i(TAG, "burbuja en " + (p[0] + burbuja.getWidth() / 2) + " " + (p[1] + burbuja.getHeight() / 2)
+                + " diametro " + Math.round(burbuja.diametroPx()) + " px (" + Burbuja.MM_EURO + " mm)");
+    }
+
+    private void muestraEscena() {
+        ui.removeCallbacks(salida);
+        if (enEscena) return;
+        enEscena = true;
+        escenario.setAlpha(0f);
+        escenario.setVisibility(View.VISIBLE);
+        escenario.animate().alpha(1f).setDuration(220).start();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(entrada.getWindowToken(), 0);
+        bajaBrillo();
+        if (!registrando) pista(perfil() == null ? "PRIMERA VEZ: DI «LANA, INICIA REGISTRO DE VOZ»" : PISTA);
+        burbuja.post(() -> burbuja.post(this::logBurbuja));
+    }
+
+    private void ocultaEscena() {
+        ui.removeCallbacks(salida);
+        if (!enEscena) return;
+        enEscena = false;
+        escenario.animate().alpha(0f).setDuration(200).withEndAction(() -> {
+            if (!enEscena) escenario.setVisibility(View.GONE);
+        }).start();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        getWindow().setAttributes(lp);
+    }
+
+    /** ✕ o atras: deja de escuchar, cancela el registro si lo habia y vuelve a la pantalla normal. */
+    private void sal() {
+        if (registrando) cancelaRegistro();
+        if (oido.escuchando()) oido.cancela();
+        if (escuchando) {
+            voz.dejaDeOir();
+            escuchando = false;
+        }
+        burbuja.nivel(0);
+        ocultaEscena();
+        estado(ocupado ? "piensa" : "espera");
+    }
+
+    private boolean puedeSalir() {
+        return enEscena && !registrando && !regEnPausa && !ocupado && !escuchando && !oido.escuchando() && !voz.habla() && !demo;
+    }
+
+    /** Si no pasa nada en 15 s, vuelve sola a la pantalla normal. */
+    private void programaSalida() {
+        ui.removeCallbacks(salida);
+        ui.postDelayed(salida, 15000);
+    }
+
+    /** Baja el brillo poco a poco hasta un 60 % del que tienes puesto. */
+    private void bajaBrillo() {
+        float actual = 0.5f;
+        try {
+            actual = Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS) / 255f;
+        } catch (Settings.SettingNotFoundException e) {
+            // se queda en la mitad
+        }
+        actual = Math.max(0.05f, Math.min(1f, actual));
+        final float desde = actual, hasta = Math.max(0.03f, actual * 0.6f);
+        for (int k = 1; k <= 6; k++) {
+            final float b = desde + (hasta - desde) * k / 6f;
+            ui.postDelayed(() -> {
+                if (!enEscena) return;
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.screenBrightness = b;
+                getWindow().setAttributes(lp);
+            }, k * 50L);
+        }
+    }
+
+    private void aviso(String t) {
+        if (t == null || t.isEmpty()) {
+            escAviso.setVisibility(View.GONE);
+            return;
+        }
+        escAviso.setText(t);
+        escAviso.setVisibility(View.VISIBLE);
+    }
+
+    private void pista(String t) {
+        escPista.setText(t);
+    }
+
+    // =====================================================================
+    //  Escuchar una orden y comprobar que es tu voz
+    // =====================================================================
+    private void escuchaOrden() {
+        escuchando = true;
+        estado("escucha");
+        aviso(null);
+        escTu.setText("TE ESCUCHO…");
+        oido.escucha(20000, new Oido.Oyente() {
+            @Override
+            public void nivel(float n) {
+                burbuja.nivel(n);
+            }
+
+            @Override
+            public void empieza() {
+                ui.post(() -> escTu.setText("TE ESCUCHO… (toca la burbuja si has terminado)"));
+            }
+
+            @Override
+            public void frase(short[] pcm, int n) {
+                compruebaOrden(pcm, n);
+            }
+
+            @Override
+            public void nada(String porque) {
+                ui.post(() -> {
+                    escuchando = false;
+                    burbuja.nivel(0);
+                    escTu.setText("");
+                    estado(ocupado ? "piensa" : "espera");
+                    if (!porque.isEmpty()) aviso(porque.toUpperCase(ES));
+                });
+            }
+        });
+    }
+
+    /** En el hilo del oido: analiza la frase, comprueba la voz y, si eres tu, la pasa a texto. */
+    private void compruebaOrden(short[] pcm, int n) {
+        Huella.Frase f = Huella.analiza(pcm, n);
+        String problema = Huella.problema(f, false);
+        if (problema != null) {
+            Log.i(TAG, "frase sin valor: " + problema + " (voz " + f.segundos + " s)");
+            ui.post(() -> {
+                escuchando = false;
+                burbuja.nivel(0);
+                escTu.setText("");
+                estado("espera");
+                aviso(problema.toUpperCase(ES));
+            });
+            return;
+        }
+        Huella.Perfil p = perfil();
+        if (p != null) {
+            ui.post(() -> {
+                burbuja.nivel(0);
+                estado("comprueba");
+            });
+            float[] v = vector(pcm, f);
+            Huella.Veredicto ver = Huella.comprueba(p, f, v, prefs.getInt("exigencia", 1));
+            Log.i(TAG, "comprueba: " + ver);
+            if (!ver.eres) {
+                ui.post(() -> rechaza(ver));
+                return;
+            }
+            if (Huella.aprende(p, f, v, ver)) {
+                guardaPerfil(p);
+                Log.i(TAG, "aprende: ya conoce " + (p.frases.size() - p.registradas) + " frases mas");
+            }
+            ui.post(() -> {
+                burbuja.destella();
+                aviso("声紋 · ERES TÚ · " + ver.parecido() + " %");
+            });
+        }
+        if (prueba != null) {      // en las pruebas no hay reconocimiento de voz: se queda aqui
+            ui.post(() -> {
+                escuchando = false;
+                estado("espera");
+                escTu.setText("");
+                escLana.setText(p == null ? "Te he oído (aún sin registro de voz)." : "Voz reconocida: eres tú.");
+            });
+            return;
+        }
+        ui.post(() -> {
+            estado("piensa");
+            escTu.setText("…");
+            oido.transcribe(pcm, 0, n, new Oido.Texto() {
+                @Override
+                public void texto(String t) {
+                    escuchando = false;
+                    estado("espera");
+                    escTu.setText("TÚ ◂ " + t);
+                    envia(t);
+                }
+
+                @Override
+                public void falla(String porque, boolean sinTuberia) {
+                    escuchando = false;
+                    escTu.setText("");
+                    estado("espera");
+                    if (sinTuberia) {
+                        prefs.edit().putBoolean("sin_tuberia", true).apply();
+                        String m = "Tu móvil no me deja pasarle el audio que grabo, así que no puedo comprobar tu voz y entenderte a la vez. "
+                                + "Desde ahora te escucharé con el micrófono del sistema, sin comprobar quién habla. Repítemelo, por favor.";
+                        escLana.setText(m);
+                        anotaError(m, true);
+                    } else aviso(porque.toUpperCase(ES));
+                }
+            });
+        });
+    }
+
+    private void rechaza(Huella.Veredicto ver) {
+        escuchando = false;
+        burbuja.nivel(0);
+        estado("espera");
+        burbuja.sacude();
+        aviso("声紋 · VOZ NO RECONOCIDA · " + ver.parecido() + " %");
+        String nombre = prefs.getString("nombre", "").trim();
+        String m = "No reconozco tu voz. Solo le hago caso a " + (nombre.isEmpty() ? "mi dueño" : nombre) + ".";
+        escTu.setText("");
+        escLana.setText(m);
+        anotaAccion("voz no reconocida: ignorada (parecido " + ver.parecido() + " %)", !demo && prueba == null);
+        if (prefs.getBoolean("voz", true) && prueba == null) voz.dice(m);
+    }
+
+    // =====================================================================
+    //  Protocolo: «Lana, inicia registro de voz»
+    // =====================================================================
+    private void iniciaRegistro() {
+        if (ocupado) return;
+        if (!Accesos.tiene(this, Accesos.MICROFONO)) {
+            tarjetaAcceso(Accesos.MICROFONO, "Para aprender cómo suena tu voz.", si -> {
+                if (si) iniciaRegistro();
+            });
+            return;
+        }
+        oido.cancela();
+        voz.calla();
+        if (escuchando) voz.dejaDeOir();
+        escuchando = false;
+        registrando = true;
+        regEnPausa = false;
+        regFrases = new Huella.Frase[Ordenes.FRASES.length];
+        regVectores = new float[Ordenes.FRASES.length][];
+        regPendientes.clear();
+        for (int i = 0; i < Ordenes.FRASES.length; i++) regPendientes.add(i);
+        regFallos = 0;
+        regRepeticiones = 0;
+        muestraEscena();
+        anotaAccion("registro de voz iniciado", prueba == null);
+        String m = "Registro de voz iniciado. Te voy a enseñar seis frases: léelas en voz alta, con tu voz de siempre y sin prisa.";
+        aviso("声紋 · REGISTRO DE VOZ");
+        escTu.setText("");
+        escLana.setText(m);
+        pista("TOCA LA BURBUJA AL ACABAR CADA FRASE (O ESPERA) · ✕ CANCELA");
+        estado("habla");
+        hiloVoz.execute(this::cargaRed);
+        if (prefs.getBoolean("voz", true) && prueba == null) {
+            voz.dice(m);
+            voz.alCallar(this::siguienteFrase, m.length());
+        } else ui.postDelayed(this::siguienteFrase, 2000);
+    }
+
+    private void siguienteFrase() {
+        if (!registrando || isFinishing()) return;
+        final Integer i = regPendientes.peek();
+        if (i == null) {
+            terminaRegistro();
+            return;
+        }
+        int hechas = 0;
+        for (Huella.Frase f : regFrases) if (f != null) hechas++;
+        aviso("声紋 · REGISTRO DE VOZ · " + Math.min(Ordenes.FRASES.length, hechas + 1) + "/" + Ordenes.FRASES.length);
+        escTu.setText("LEE EN VOZ ALTA:");
+        escLana.setText("«" + Ordenes.FRASES[i] + "»");
+        estado("escucha");
+        oido.escucha(12000, new Oido.Oyente() {
+            @Override
+            public void nivel(float n) {
+                burbuja.nivel(n);
+            }
+
+            @Override
+            public void empieza() {
+            }
+
+            @Override
+            public void frase(short[] pcm, int n) {
+                Huella.Frase f = Huella.analiza(pcm, n);
+                String problema = Huella.problema(f, true);
+                float[] v = problema == null ? vector(pcm, f) : null;
+                Log.i(TAG, String.format(Locale.ROOT, "registro frase %d: voz %.1f s, tono %.0f Hz, ruido %.0f dB%s%s", i + 1, f.segundos,
+                        f.tonoHz(), f.nivel - f.ruido, v != null ? ", red" : "", problema != null ? " -> " + problema : ""));
+                ui.post(() -> fraseRegistrada(i, f, v, problema));
+            }
+
+            @Override
+            public void nada(String porque) {
+                ui.post(() -> fraseRegistrada(i, null, null, porque.isEmpty() ? "No te he oído." : porque));
+            }
+        });
+    }
+
+    private void fraseRegistrada(int i, Huella.Frase f, float[] v, String problema) {
+        if (!registrando) return;
+        burbuja.nivel(0);
+        if (f == null || problema != null) {
+            regFallos++;
+            if (regFallos >= 4) {
+                regFallos = 0;
+                regEnPausa = true;
+                estado("espera");
+                aviso("声紋 · REGISTRO EN PAUSA");
+                escTu.setText(problema == null ? "" : problema.toUpperCase(ES));
+                escLana.setText("Cuando quieras seguir, toca la burbuja y lee:\n«" + Ordenes.FRASES[i] + "»");
+                return;
+            }
+            aviso("声紋 · REPÍTELA");
+            escTu.setText(problema == null ? "NO TE HE OÍDO" : problema.toUpperCase(ES));
+            estado("espera");
+            ui.postDelayed(() -> {
+                if (registrando && !regEnPausa) siguienteFrase();
+            }, 1600);
+            return;
+        }
+        regFallos = 0;
+        regPendientes.poll();
+        regFrases[i] = f;
+        regVectores[i] = v;
+        burbuja.destella();
+        estado("espera");
+        ui.postDelayed(this::siguienteFrase, 450);
+    }
+
+    private void terminaRegistro() {
+        Huella.Perfil p = Huella.crea(new ArrayList<>(Arrays.asList(regFrases)), new ArrayList<>(Arrays.asList(regVectores)));
+        int intrusa = Huella.intrusa(p);
+        if (intrusa >= 0 && regRepeticiones < 2) {
+            regRepeticiones++;
+            regFrases[intrusa] = null;
+            regPendientes.add(intrusa);
+            Log.i(TAG, "registro: la frase " + (intrusa + 1) + " no encaja con las demas, se repite");
+            aviso("声紋 · UNA FRASE NO ENCAJA");
+            escTu.setText("ESA NO ME HA SONADO COMO LAS DEMÁS: REPÍTELA");
+            ui.postDelayed(this::siguienteFrase, 1500);
+            return;
+        }
+        guardaPerfil(p);
+        registrando = false;
+        Log.i(TAG, String.format(Locale.ROOT, "perfil creado: %d frases, red %s, tono %.0f Hz, umbral clasico %.3f", p.registradas,
+                p.usaRed() ? String.format(Locale.ROOT, "si (parecido entre ellas %.2f-%.2f)", p.redMin, p.redMedia) : "no", p.total().tonoHz(), p.umbral));
+        String nombre = prefs.getString("nombre", "").trim();
+        String m = "Listo, ya conozco tu voz" + (nombre.isEmpty() ? "" : ", " + nombre) + ". A partir de ahora solo te hago caso a ti.";
+        aviso("声紋 · VOZ REGISTRADA");
+        escTu.setText("");
+        escLana.setText(m);
+        pista(PISTA);
+        anotaLana(m, prueba == null);
+        guardaPantalla();
+        estado("espera");
+        if (prefs.getBoolean("voz", true) && prueba == null) voz.dice(m);
+    }
+
+    private void cancelaRegistro() {
+        if (!registrando && !regEnPausa) return;
+        registrando = false;
+        regEnPausa = false;
+        oido.cancela();
+        burbuja.nivel(0);
+        anotaAccion("registro de voz cancelado", prueba == null);
+        guardaPantalla();
+    }
+
+    private void pideBorrarRegistro() {
+        if (perfil() == null) {
+            anotaLana("No tengo ningún registro de tu voz guardado.", true);
+            return;
+        }
+        tarjetaConfirma("BORRAR REGISTRO DE VOZ", "Olvidaré cómo suena tu voz y haré caso a cualquiera hasta que vuelvas a decir «Lana, inicia registro de voz».", "BORRAR", si -> {
+            if (si) borraRegistro();
+        });
+    }
+
+    private void borraRegistro() {
+        synchronized (this) {
+            Caja.quita(this, "voz");
+            perfil = null;
+            perfilLeido = true;
+        }
+        anotaLana("Hecho: he olvidado tu voz. Cuando quieras, di «Lana, inicia registro de voz».", true);
+        guardaPantalla();
+    }
+
+    // ---------------- perfil y oido neuronal ----------------
+    private synchronized Huella.Perfil perfil() {
+        if (!perfilLeido) {
+            perfilLeido = true;
+            String j = Caja.saca(this, "voz");
+            if (j != null && !j.isEmpty()) {
+                try {
+                    perfil = Huella.Perfil.deJson(j);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "perfil de voz ilegible", e);
+                    perfil = null;
+                }
+            }
+        }
+        return perfil;
+    }
+
+    private synchronized void guardaPerfil(Huella.Perfil p) {
+        perfil = p;
+        perfilLeido = true;
+        Caja.pon(this, "voz", p.json());
+    }
+
+    /** Carga la red neuronal (una vez). Si este movil no puede (otra arquitectura, sin modelo), queda el metodo clasico. */
+    private void cargaRed() {
+        synchronized (cerrojoRed) {
+            if (redProbada) return;
+            redProbada = true;
+            long t0 = System.currentTimeMillis();
+            try {
+                File m = new File(getFilesDir(), VozNeuronal.MODELO);
+                String version = "";
+                try (InputStream in = getAssets().open("voz-version.txt")) {
+                    byte[] b = new byte[64];
+                    int k = Math.max(0, in.read(b));
+                    version = new String(b, 0, k, StandardCharsets.UTF_8).trim();
+                } catch (Exception e) {
+                    // sin version
+                }
+                if (!m.exists() || !version.equals(prefs.getString("red_version", "?"))) {
+                    File tmp = new File(getFilesDir(), VozNeuronal.MODELO + ".tmp");
+                    try (InputStream in = getAssets().open(VozNeuronal.MODELO); OutputStream o = new FileOutputStream(tmp)) {
+                        byte[] b = new byte[1 << 16];
+                        for (int k; (k = in.read(b)) > 0; ) o.write(b, 0, k);
+                    }
+                    if (!tmp.renameTo(m)) throw new java.io.IOException("no se puede guardar el modelo");
+                    prefs.edit().putString("red_version", version).apply();
+                }
+                red = new VozNeuronal(m.getAbsolutePath(), 2);
+                Log.i(TAG, "oido neuronal listo (vector de " + red.dim + ", " + (System.currentTimeMillis() - t0) + " ms)");
+            } catch (Throwable e) {
+                red = null;
+                Log.w(TAG, "sin oido neuronal, uso el clasico: " + e);
+            }
+        }
+    }
+
+    private float[] vector(short[] pcm, Huella.Frase f) {
+        cargaRed();
+        VozNeuronal r = red;
+        if (r == null || f.hasta <= f.desde) return null;
+        try {
+            return r.vector(pcm, f.desde, f.hasta - f.desde);
+        } catch (Throwable e) {
+            Log.w(TAG, "la red ha fallado: " + e);
+            return null;
+        }
+    }
+
+    // ---------------- pruebas de voz con ficheros (compilacion) ----------------
+    /** prueba_voz = registro | dueno | intruso: lee WAV de files/voces en vez del microfono, sin Claude ni reconocimiento. */
+    private void pruebaVoz(String que) {
+        prueba = que;
+        File[] dirs = {getExternalFilesDir("voces"), new File(getFilesDir(), "voces")};
+        java.util.function.Function<String, File> wav = n -> {
+            for (File d : dirs) if (d != null && new File(d, n).exists()) return new File(d, n);
+            return new File(dirs[1], n);
+        };
+        if (que.equals("registro")) {
+            for (int i = 1; i <= Ordenes.FRASES.length; i++) oido.pruebas.add(wav.apply("dueno-reg" + i + ".wav"));
+            synchronized (this) {
+                Caja.quita(this, "voz");
+                perfil = null;
+                perfilLeido = true;
+            }
+            ui.postDelayed(this::iniciaRegistro, 2500);
+        } else {
+            oido.pruebas.add(wav.apply(que + "-pru.wav"));
+            ui.postDelayed(this::microfono, 2500);
+        }
     }
 
     // =====================================================================
@@ -1065,7 +1751,8 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
         anotaLana("Hola. Soy L.A.N.A, tu asistente. Para pensar necesito mi cerebro: acceso a Claude con tu clave de la API. "
                 + "Después te iré pidiendo lo demás (correo, mensajes, agenda…) cuando haga falta, y tú decides.", false);
         tarjetaAcceso(Accesos.CLAUDE, "Para poder pensar y contestarte.", si -> {
-            if (si) anotaLana("Listo, ya pienso. Pídeme lo que quieras, escribiendo o con HABLAR. ¿Cómo quieres que te llame?", true);
+            if (si) anotaLana("Listo, ya pienso. Lo primero: pulsa HABLAR y di «Lana, inicia registro de voz», "
+                    + "para que aprenda tu voz y solo te haga caso a ti. ¿Cómo quieres que te llame?", true);
         });
     }
 
@@ -1083,6 +1770,15 @@ public class MainActivity extends Activity implements Herramientas.Puente, Voz.O
                 return;
             case "inicio":
                 bienvenida();
+                return;
+            case "charla":
+                ui.postDelayed(() -> {
+                    muestraEscena();
+                    escTu.setText("TÚ ◂ ¿Qué tengo mañana?");
+                    escLana.setText("Mañana a las diez tienes dentista, y a las cinco la reunión con Marta. ¿Te pongo una alarma a las nueve?");
+                    aviso("声紋 · ERES TÚ · 86 %");
+                    estado("habla");
+                }, 400);
                 return;
             default:
                 anotaYo("¿Tengo algo importante en el correo?", false);
