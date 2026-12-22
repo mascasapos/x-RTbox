@@ -37,8 +37,8 @@
     <string name="scan">BLUETOOTH</string>
     <string name="usb">USB-C</string>
     <string name="connect_via">CONECTAR POR</string>
-    <string name="flash">⚡ INSTALAR FIRMWARE X-RTbox (CABLE USB-C)</string>
-    <string name="flash_hint">Si la placa no aparece: conéctala al USB-C del móvil y pulsa aquí. Le graba el firmware X-RTbox (Bluetooth + USB). Solo hace falta una vez.</string>
+    <string name="flash">⚡ INSTALAR FIRMWARE X-RTbox</string>
+    <string name="flash_hint">Si la placa no aparece: conéctala con un cable al USB-C del móvil y pulsa aquí. Le graba el firmware X-RTbox (Bluetooth + USB). Solo hace falta una vez.</string>
     <string name="disconnect">DESCONECTAR</string>
     <string name="devices_found">DISPOSITIVOS ENCONTRADOS</string>
     <string name="back">‹</string>

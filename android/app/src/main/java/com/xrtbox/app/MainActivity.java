@@ -1175,7 +1175,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
         });
         again.setVisibility(st == EspLink.LINK_READY || flashing ? View.GONE : View.VISIBLE);
         btnDisconnect.setVisibility(st == EspLink.LINK_IDLE || flashing ? View.GONE : View.VISIBLE);
-        btnFlash.setText(linkPlaca == PLACA_E32 ? "⚡ INSTALAR FIRMWARE X-RTbox (MAESTRO, POR CABLE)" : getString(R.string.flash));
+        btnFlash.setText(linkPlaca == PLACA_E32 ? "⚡ INSTALAR FIRMWARE X-RTbox (MAESTRO)" : getString(R.string.flash));
         setUsable(btnFlash, !flashing);
         setUsable(again, !flashing);
     }
