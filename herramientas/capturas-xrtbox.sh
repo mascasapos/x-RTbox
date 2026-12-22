@@ -10,6 +10,8 @@ A install -r -g "$APK" || { echo "No se instala"; exit 1; }
 A logcat -c
 foto() {   # foto <nombre> <prueba>
   if ! A get-state >/dev/null 2>&1; then echo "el emulador no responde: espero"; timeout 180 adb wait-for-device || true; sleep 20; fi
+  echo "== abro $2"
+  A shell log -t PRUEBA "abro $2"
   A shell am start -S -W -n com.xrtbox.app/.MainActivity --es prueba "$2"
   sleep 6
   A exec-out screencap -p > "$OUT/$1.png"
@@ -17,14 +19,14 @@ foto() {   # foto <nombre> <prueba>
   A logcat -d -b crash >> "$OUT/errores.txt" 2>/dev/null
 }
 foto 1-inicio inicio
-foto 2-enlazar enlazar
-foto 3-enlazar-c6 enlazar:c6
-foto 4-almacen almacen
-foto 5-terminal-wroom almacen:wroom
-foto 6-menu-c6 almacen:c6
-foto 7-menu-32e almacen:32e
-foto 8-terminal-c6 terminal:c6
-foto 9-osciloscopio-c6 osc:c6
+foto 2-menu-c6 almacen:c6
+foto 3-menu-32e almacen:32e
+foto 4-terminal-wroom almacen:wroom
+foto 5-terminal-c6 terminal:c6
+foto 6-osciloscopio-c6 osc:c6
+foto 7-enlazar enlazar
+foto 8-enlazar-c6 enlazar:c6
+foto 9-almacen almacen
 A logcat -d > "$OUT/logcat.txt"
 if grep -q "FATAL EXCEPTION" "$OUT/logcat.txt" "$OUT/errores.txt"; then
   grep -h -A30 "FATAL EXCEPTION" "$OUT/logcat.txt" "$OUT/errores.txt" | head -80
