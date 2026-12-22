@@ -23,6 +23,7 @@
             android:textSize="20sp" />
 
         <TextView
+            android:id="@+id/scopeLcdTitle"
             style="@style/ScreenTitle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -67,14 +68,29 @@
         android:background="@drawable/bg_panel"
         android:padding="10dp">
 
-        <TextView
-            android:id="@+id/lcdMeasure"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:fontFamily="monospace"
-            android:lineSpacingExtra="4dp"
-            android:textColor="#FF39FF14"
-            android:textSize="14sp" />
+            android:orientation="vertical">
+
+            <!-- las mismas señales en el movil (osciloscopio en la placa y en el movil a la vez) -->
+            <LinearLayout
+                android:id="@+id/scopeList"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp"
+                android:orientation="vertical"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/lcdMeasure"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:lineSpacingExtra="4dp"
+                android:textColor="#FF39FF14"
+                android:textSize="14sp" />
+        </LinearLayout>
     </ScrollView>
 
     <LinearLayout

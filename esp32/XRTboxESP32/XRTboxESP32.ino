@@ -287,7 +287,7 @@ struct ScopeReq { uint32_t divUs; int n; int trig; int dest; };
 static const size_t USB_RX_BUF = 4096;   // buffer de recepcion por USB (por defecto el core usa 256)
 #if XRT_LCD
 // osciloscopio dibujado en la pantalla de la placa (lo controla el movil)
-struct LcdScopeCfg { uint32_t divUs; int trig; int chan; int mvDiv; bool run; int dest; };
+struct LcdScopeCfg { uint32_t divUs; int trig; int chan; int mvDiv; bool run; int dest; bool mirror; };   // mirror: tambien al movil
 struct ScText { int x, y; uint16_t c; char t[48]; };   // texto del osciloscopio de la pantalla
 // elementos de la interfaz del maestro (rectangulos y textos que dibuja la tarea de la pantalla)
 struct UiEl { int16_t x, y, w, h; uint16_t c, c2; uint8_t kind, scale, act; char t[41]; };   // act: lo que hace al tocarlo
@@ -2390,7 +2390,7 @@ static ScopeMeas scopeMeas[SCOPE_MAXPINS];
 #if XRT_LCD
 static const int LCD_SCOPE_N = 300;   // un punto por columna de la rejilla
 static portMUX_TYPE lcdScopeMux = portMUX_INITIALIZER_UNLOCKED;
-static LcdScopeCfg lcdScopeCfg = {1000, -1, -1, 1000, true, 0};
+static LcdScopeCfg lcdScopeCfg = {1000, -1, -1, 1000, true, 0, false};
 static std::atomic<bool> lcdScopeOn(false);
 static std::atomic<bool> lcdScopeFrame(false);    // captura nueva para dibujar
 static std::atomic<bool> lcdScopeRedraw(false);   // volver a dibujar la ultima (cambio de escala)
@@ -2523,7 +2523,7 @@ static void scopeCapture(const ScopeReq& r, bool forLcd) {
   }
   scopeTrigPin = ti >= 0 ? pins[ti] : -1;
   scopeTrigOk = trigOk;
-  if (forLcd) {
+  if (forLcd && r.dest <= 0) {   // solo para la pantalla (en espejo, r.dest dice a que movil se manda tambien)
     scopeNp = np;
     scopeN = n;
     return;
@@ -2610,12 +2610,14 @@ static void lcdScopeStep() {
   }
   uint32_t t0 = millis();
   while (lcdScopeFrame.load() && lcdScopeOn.load() && millis() - t0 < 1000) vTaskDelay(pdMS_TO_TICKS(2));
+  // en espejo, tambien espera a que la captura anterior haya salido hacia el movil (comparten las muestras)
+  while (c.mirror && scopeReady.load() && lcdScopeOn.load() && millis() - t0 < 1500) vTaskDelay(pdMS_TO_TICKS(2));
   if (!lcdScopeOn.load()) return;
   static uint32_t lastMs = 0;   // como mucho unas 20 capturas por segundo
   uint32_t el = millis() - lastMs;
   if (el < 50) vTaskDelay(pdMS_TO_TICKS(50 - el));
   lastMs = millis();
-  ScopeReq r = {c.divUs, LCD_SCOPE_N, c.trig >= 0 ? c.trig : c.chan, 0};
+  ScopeReq r = {c.divUs, LCD_SCOPE_N, c.trig >= 0 ? c.trig : c.chan, c.mirror ? c.dest : 0};
   scopeAbort.store(false);
   scopeBusy.store(true);
   scopeCapture(r, true);
@@ -2672,7 +2674,8 @@ static void scopeTask(void*) {
 //  Video:   V<bytes>|<crc32 hex>, U<datos>..., N                   ->  Z1|... o Z0|...
 //  Control: Cv1 reproducir video, Cv0 pararlo, Cvd borrarlo, Cid borrar la imagen,
 //           Ci estado, Cx salir del osciloscopio,
-//           Cs<us/div>|<pin disparo>|<pin a ver o -1 = todos>|<mV/div>|<marcha 0/1>  osciloscopio
+//           Cs<us/div>|<pin disparo>|<pin a ver o -1 = todos>|<mV/div>|<marcha 0/1>[|<espejo 0/1>]  osciloscopio
+//              (espejo 1: cada captura se manda tambien al movil, como las del osciloscopio del movil)
 //  Estado:  F<que se ve>|<imagen 0/1>|<fotogramas>|<fps>|<escala>|<bytes libres para video>|<fps reales x10>|<bytes del video>
 //
 //  Fichero de video (XRV1, little endian): "XRV1", u16 ancho, u16 alto, u8 escala (1 o 2),
@@ -3960,8 +3963,8 @@ static void lcdControl(const char* p, size_t len, int dest) {
   if (s.empty()) return;
   if (s[0] == 's') {
     unsigned long div = 1000;
-    int trig = -1, chan = -1, mv = 1000, run = 1;
-    sscanf(s.c_str() + 1, "%lu|%d|%d|%d|%d", &div, &trig, &chan, &mv, &run);
+    int trig = -1, chan = -1, mv = 1000, run = 1, mirror = 0;
+    sscanf(s.c_str() + 1, "%lu|%d|%d|%d|%d|%d", &div, &trig, &chan, &mv, &run, &mirror);
     if (div < 10) div = 10;
     if (div > 2000000) div = 2000000;
     if (mv < 10) mv = 10;
@@ -3973,6 +3976,7 @@ static void lcdControl(const char* p, size_t len, int dest) {
     lcdScopeCfg.mvDiv = mv;
     lcdScopeCfg.run = run != 0;
     lcdScopeCfg.dest = dest;
+    lcdScopeCfg.mirror = mirror != 0;
     portEXIT_CRITICAL(&lcdScopeMux);
     bool was = lcdScopeOn.exchange(true);
     if (scopeBusy.load()) scopeAbort.store(true);

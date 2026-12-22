@@ -22,6 +22,7 @@
             android:textSize="20sp" />
 
         <TextView
+            android:id="@+id/linkTitle"
             style="@style/ScreenTitle"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -33,17 +34,17 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
+        android:layout_marginTop="10dp"
         android:background="@drawable/bg_panel"
         android:orientation="vertical"
-        android:padding="14dp">
+        android:padding="12dp">
 
         <TextView
             android:id="@+id/linkState"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:textColor="@color/white"
-            android:textSize="16sp"
+            android:textSize="15sp"
             android:textStyle="bold" />
 
         <TextView
@@ -55,119 +56,131 @@
             android:textSize="13sp" />
     </LinearLayout>
 
-    <TextView
-        style="@style/SectionLabel"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:text="@string/connect_via" />
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:orientation="horizontal">
-
-        <Button
-            android:id="@+id/btnScan"
-            style="@style/NeonButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:minHeight="56dp"
-            android:text="@string/scan"
-            android:textSize="15sp" />
-
-        <Button
-            android:id="@+id/btnUsb"
-            style="@style/NeonButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="10dp"
-            android:layout_weight="1"
-            android:minHeight="56dp"
-            android:text="@string/usb"
-            android:textSize="15sp" />
-    </LinearLayout>
-
-    <Button
-        android:id="@+id/btnDisconnect"
-        style="@style/SmallButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="@string/disconnect"
-        android:visibility="gone" />
-
-    <Button
-        android:id="@+id/btnFlash"
-        style="@style/SmallButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:text="@string/flash" />
-
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:text="@string/flash_hint"
-        android:textColor="@color/text_dim"
-        android:textSize="11sp" />
-
-    <Button
-        android:id="@+id/btnErase"
-        style="@style/SmallButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:text="@string/erase" />
-
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:text="@string/erase_hint"
-        android:textColor="@color/text_dim"
-        android:textSize="11sp" />
-
-    <Button
-        android:id="@+id/btnReconnect"
-        style="@style/SmallButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:textAllCaps="false"
-        android:visibility="gone" />
-
-    <TextView
-        style="@style/SectionLabel"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:text="@string/devices_found" />
-
-    <FrameLayout
+    <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="8dp"
-        android:layout_weight="1">
+        android:layout_weight="1"
+        android:fillViewport="true">
 
-        <ListView
-            android:id="@+id/deviceList"
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:divider="@android:color/transparent"
-            android:dividerHeight="8dp"
-            android:listSelector="@android:color/transparent" />
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingLeft="14dp"
+            android:paddingRight="14dp"
+            android:paddingBottom="8dp">
 
-        <TextView
-            android:id="@+id/deviceEmpty"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:gravity="center"
-            android:padding="20dp"
-            android:textColor="@color/text_dim"
-            android:textSize="14sp" />
-    </FrameLayout>
+            <!-- 1) que placa -->
+            <LinearLayout
+                android:id="@+id/linkChoose"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <TextView
+                    style="@style/SectionLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="@string/link_which" />
+
+                <Button
+                    android:id="@+id/btnLinkWroom"
+                style="@style/NeonButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/placa_wroom" />
+
+                <Button
+                    android:id="@+id/btnLinkOtra"
+                style="@style/NeonButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="@string/placa_otra" />
+
+                <Button
+                    android:id="@+id/btnLinkC6"
+                style="@style/NeonButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="@string/placa_c6" />
+
+                <Button
+                    android:id="@+id/btnLinkE32"
+                style="@style/NeonButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="@string/placa_e32" />
+
+            </LinearLayout>
+
+            <!-- 2) enlazando la placa elegida -->
+            <LinearLayout
+                android:id="@+id/linkBoard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/linkFoundLabel"
+                    style="@style/SectionLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="@string/devices_found" />
+
+                <LinearLayout
+                    android:id="@+id/linkFound"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+
+                <Button
+                    android:id="@+id/btnLinkAgain"
+                    style="@style/NeonButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="@string/link_again" />
+
+                <Button
+                    android:id="@+id/btnDisconnect"
+                    style="@style/NeonButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="@string/disconnect" />
+
+                <Button
+                    android:id="@+id/btnFlash"
+                    style="@style/SmallButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="22dp"
+                    android:text="@string/flash" />
+
+                <TextView
+                    android:id="@+id/flashHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/flash_hint"
+                    android:textColor="@color/text_dim"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnOtherBoard"
+                    style="@style/SmallButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="@string/link_other_board" />
+            </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
 </LinearLayout>

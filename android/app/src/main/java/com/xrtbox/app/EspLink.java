@@ -41,6 +41,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -409,6 +410,7 @@ public class EspLink {
     // instalacion de firmware
     private boolean flashing;
     private boolean erasing;
+    private boolean zipFlash;       // se graba un programa de un .zip (no el firmware X-RTbox)
     private int flashPercent;
     private String flashStep = "";
 
@@ -577,7 +579,7 @@ public class EspLink {
     // ------------------------------------------------------------------
     private void computeBusy() {
         String b = null;
-        if (flashing) b = (erasing ? "BORRANDO FIRMWARE " : "INSTALANDO FIRMWARE ") + flashPercent + "%";
+        if (flashing) b = (erasing ? "BORRANDO FIRMWARE " : zipFlash ? "GRABANDO PROGRAMA " : "INSTALANDO FIRMWARE ") + flashPercent + "%";
         else if (sending) b = "CARGANDO PROGRAMA";
         else if (imageSending) b = "ENVIANDO IMAGEN " + imagePercent + "%";
         else if (videoSending) b = "ENVIANDO VÍDEO " + videoPercent + "%";
@@ -1427,6 +1429,14 @@ public class EspLink {
         return link == LINK_READY && linkPurpose == PURPOSE_MS;
     }
 
+    /** Placa que se vio en esa direccion Bluetooth la ultima vez ("" si nunca se enlazo). */
+    public String knownBoard(String address) {
+        if (address == null) return "";
+        String b = prefs.getString("placa:" + address, "");
+        if (b.isEmpty() && isKnownE32(address)) return BOARD_E32;
+        return b;
+    }
+
     /** Esa direccion Bluetooth ya se vio que es una ESP32-32E (para marcarla en la lista). */
     public boolean isKnownE32(String address) {
         return address != null && prefs.getStringSet("e32", new java.util.HashSet<String>()).contains(address);
@@ -2075,17 +2085,27 @@ public class EspLink {
 
     // ---- osciloscopio dibujado en la pantalla de la placa ----
     private boolean lcdScopeOn = false;
+    private boolean lcdMirror = false;     // la placa tambien manda sus capturas al movil
 
     /** Arranca o ajusta el osciloscopio de la pantalla de la placa (chanPin -1 = todos los pines). */
     public void setLcdScope(int divUs, int trigPin, int chanPin, int mvPerDiv, boolean run) {
+        setLcdScope(divUs, trigPin, chanPin, mvPerDiv, run, false);
+    }
+
+    /** Igual, y con mirror = true la placa manda tambien cada captura al movil (osciloscopio en los dos a la vez). */
+    public void setLcdScope(int divUs, int trigPin, int chanPin, int mvPerDiv, boolean run, boolean mirror) {
         if (!hasScreen()) return;
         lcdScopeOn = true;
-        enqueue(("Cs" + divUs + "|" + trigPin + "|" + chanPin + "|" + mvPerDiv + "|" + (run ? 1 : 0)).getBytes(StandardCharsets.UTF_8));
+        lcdMirror = mirror;
+        enqueue(("Cs" + divUs + "|" + trigPin + "|" + chanPin + "|" + mvPerDiv + "|" + (run ? 1 : 0) + "|" + (mirror ? 1 : 0))
+                .getBytes(StandardCharsets.UTF_8));
     }
 
     public void stopLcdScope() {
         if (!lcdScopeOn) return;
         lcdScopeOn = false;
+        lcdMirror = false;
+        scopeBuild = null;
         if (link == LINK_READY) enqueue("Cx".getBytes(StandardCharsets.UTF_8));
     }
 
@@ -2169,7 +2189,7 @@ public class EspLink {
     }
 
     private void scopeHeader(String h) {
-        if (!scopeOn) return;
+        if (!scopeOn && !lcdMirror) return;
         String[] p = h.split("\\|", -1);
         if (p.length < 6) return;
         try {
@@ -2218,6 +2238,10 @@ public class EspLink {
     private void scopeDeliver() {
         ScopeFrame f = scopeBuild;
         scopeBuild = null;
+        if (f != null && !scopeOn && lcdMirror) {      // capturas que manda sola la placa (osciloscopio de su pantalla)
+            for (Listener l : new ArrayList<>(listeners)) l.onScopeData(f);
+            return;
+        }
         if (f == null || !scopeOn) return;
         main.removeCallbacks(scopeRequestRunnable);
         for (Listener l : new ArrayList<>(listeners)) l.onScopeData(f);
@@ -2328,6 +2352,73 @@ public class EspLink {
                 });
             }
         }, "xrtbox-flash").start();
+    }
+
+    public boolean isZipFlash() {
+        return flashing && zipFlash;
+    }
+
+    /** Graba por USB un programa de un .zip (bootloader, particiones, programa...: cada parte en su direccion). */
+    public void flashZip(final UsbDevice d, final ProgramaZip prog) {
+        if (flashing) return;
+        stopScan();
+        if (transport == TRANSPORT_USB) disconnect();
+        flashing = true;
+        zipFlash = true;
+        flashPercent = 0;
+        flashStep = "Preparando...";
+        final String nombre = prog.nombre.isEmpty() ? "el programa" : "«" + prog.nombre + "»";
+        appendLine("» Grabando " + nombre + " por USB-C (" + UsbSerial.describe(d) + ")...", KIND_SYS);
+        computeBusy();
+        notifyLink();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                UsbSerial port = new UsbSerial(d);
+                boolean ok = false;
+                String msg;
+                try {
+                    port.open(usbManager);
+                    port.setBaud(115200);
+                    GrabadorZip g = new GrabadorZip(port, new GrabadorZip.Progress() {
+                        @Override
+                        public void onProgress(final String message, final int percent) {
+                            main.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    flashStep = message;
+                                    flashPercent = percent;
+                                    computeBusy();
+                                    notifyLink();
+                                }
+                            });
+                        }
+                    });
+                    String chip = g.install(prog.partes, prog.chip);
+                    ok = true;
+                    msg = nombre.substring(0, 1).toUpperCase(Locale.ROOT) + nombre.substring(1) + " grabado en tu " + chip
+                            + " y comprobado. La placa ya lo está arrancando.";
+                } catch (IOException e) {
+                    msg = e.getMessage() != null ? e.getMessage() : "Error al grabar el programa";
+                } finally {
+                    port.close();
+                }
+                final boolean fok = ok;
+                final String fmsg = msg;
+                main.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        flashing = false;
+                        zipFlash = false;
+                        flashStep = "";
+                        appendLine((fok ? "✔ " : "✖ ") + fmsg, fok ? KIND_OK : KIND_ERR);
+                        computeBusy();
+                        notifyLink();
+                        notifyFlash(fok, fmsg);
+                    }
+                });
+            }
+        }, "xrtbox-zip").start();
     }
 
     /** BORRAR FIRMWARE: deja la placa vacia (cualquier chip, por USB). */
@@ -2467,6 +2558,10 @@ public class EspLink {
                 }
                 remoteRole = p.length > 6 ? p[6].trim() : "";
                 remoteBoot = p.length > 7 ? p[7].trim() : "";
+                if (!remoteBoard.isEmpty() && transport == TRANSPORT_BLE && device != null
+                        && !remoteBoard.equals(prefs.getString("placa:" + device.getAddress(), ""))) {
+                    prefs.edit().putString("placa:" + device.getAddress(), remoteBoard).apply();
+                }
                 if (BOARD_E32.equals(remoteBoard) && transport == TRANSPORT_BLE && device != null && !isKnownE32(device.getAddress())) {
                     java.util.Set<String> e32 = new java.util.HashSet<>(prefs.getStringSet("e32", new java.util.HashSet<String>()));
                     e32.add(device.getAddress());

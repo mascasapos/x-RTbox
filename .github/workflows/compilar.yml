@@ -80,3 +80,45 @@ jobs:
             echo ""
             echo "Firmwares incluidos en la app: $(ls android/app/src/main/assets/firmware/*.bin 2>/dev/null | xargs -n1 basename | tr '\n' ' ')"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # En las ramas de prueba: abre la app en un Android 14 y saca capturas de sus pantallas
+  capturas:
+    needs: compilar
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: X-RTbox
+          path: xrt-out
+
+      - name: Activar KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Abrir X-RTbox en un Android 14 y sacar capturas
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash herramientas/capturas-xrtbox.sh
+
+      - name: Publicar capturas
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la xrt-out/capturas || exit 0
+          find xrt-out/capturas -type f -size 0 -delete
+          gh release delete x-rtbox-capturas --yes --cleanup-tag || true
+          gh release create x-rtbox-capturas xrt-out/capturas/* --target "${{ github.sha }}" --prerelease --latest=false \
+            --title "X-RTbox: capturas del emulador" --notes "Capturas de la compilacion de ${{ github.sha }} (rama ${{ github.ref_name }})."
