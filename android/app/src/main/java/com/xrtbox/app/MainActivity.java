@@ -190,6 +190,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
     private boolean autoPick;            // ENLAZAR: conectar sola con la placa buena en cuanto aparezca
     private boolean scopeMirror;         // osciloscopio en la pantalla de la ESP32-C6 y en el movil a la vez
     private boolean zipEnCurso;          // se esta grabando un programa .zip
+    private int volverA = -1;            // al enlazar desde ALMACEN: pantalla a la que se vuelve sola al quedar enlazada
 
     // ------------------------------------------------------------------
     //  Ciclo de vida
@@ -323,6 +324,12 @@ public class MainActivity extends Activity implements EspLink.Listener {
         } else if (screen == SCREEN_LINK && linkPlaca >= 0) {
             ble.stopScan();
             autoPick = false;
+            if (volverA >= 0) {        // se vino desde ALMACEN: se vuelve alli
+                int v = volverA;
+                volverA = -1;
+                showScreen(v);
+                return;
+            }
             linkPlaca = -1;
             showScreen(SCREEN_LINK);
         } else if (screen != SCREEN_HOME) {
@@ -652,7 +659,9 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 return false;
             }
         });
-        ((TextView) content.findViewById(R.id.storeTitle)).setText("ALMACÉN · " + PLACA_CORTO[placa]);
+        TextView st = content.findViewById(R.id.storeTitle);
+        st.setText("ALMACÉN · " + PLACA_CORTO[placa]);
+        st.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         refreshPrograms();
         renderConsole();
     }
@@ -738,7 +747,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 .setPositiveButton("ENLAZAR " + PLACA_CORTO[placa], new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int w) {
-                        enlaza(placa);
+                        enlazaYVuelve(placa);
                     }
                 })
                 .setNegativeButton("CANCELAR", null)
@@ -760,7 +769,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
                     .setPositiveButton("ENLAZAR " + PLACA_CORTO[placa], new DialogInterface.OnClickListener() {
                         @Override
                         public void onClick(DialogInterface d, int w) {
-                            enlaza(placa);
+                            enlazaYVuelve(placa);
                         }
                     })
                     .setNegativeButton("CANCELAR", null)
@@ -998,6 +1007,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
             public void onClick(View v) {
                 ble.stopScan();
                 autoPick = false;
+                volverA = -1;
                 linkPlaca = -1;
                 showScreen(SCREEN_LINK);
             }
@@ -1005,8 +1015,16 @@ public class MainActivity extends Activity implements EspLink.Listener {
         refreshLink();
     }
 
+    /** Enlaza la placa y, en cuanto queda enlazada, vuelve a la pantalla de ALMACÉN donde estaba. */
+    private void enlazaYVuelve(int p) {
+        int from = screen;
+        enlaza(p);
+        volverA = from == SCREEN_LINK ? -1 : from;
+    }
+
     /** ENLAZAR esa placa: va a su pantalla y empieza a enlazarla sola. */
     private void enlaza(int p) {
+        volverA = -1;
         placa = p;
         getPreferences(MODE_PRIVATE).edit().putInt(PREF_PLACA, p).apply();
         linkPlaca = p;
@@ -1669,6 +1687,22 @@ public class MainActivity extends Activity implements EspLink.Listener {
         applyPendingSlave();
         refreshBoard();
         refreshStorePick();
+        if (screen == SCREEN_LINK && volverA >= 0 && ble.isReady() && ble.knowsRemote()) {
+            int k = placaEnlazada();
+            if (k < 0 || k == linkPlaca) {
+                final int v = volverA;
+                volverA = -1;
+                content.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (screen == SCREEN_LINK && ble.isReady()) {
+                            toast("Enlazada: " + ble.getDeviceName());
+                            showScreen(v);
+                        }
+                    }
+                }, 900);
+            }
+        }
         if (screen == SCREEN_LINK && autoPick && !ble.isScanning() && ble.getLinkState() == EspLink.LINK_IDLE) {   // termino la busqueda
             content.removeCallbacks(eligeSola);
             content.post(eligeSola);
@@ -3117,7 +3151,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
                         .setPositiveButton("ENLAZAR " + PLACA_CORTO[placa], new DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(DialogInterface d, int w) {
-                                enlaza(placa);
+                                enlazaYVuelve(placa);
                             }
                         })
                         .setNegativeButton("CANCELAR", null).show();
