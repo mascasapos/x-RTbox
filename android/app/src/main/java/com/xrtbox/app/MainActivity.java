@@ -3438,7 +3438,8 @@ public class MainActivity extends Activity implements EspLink.Listener {
             return;
         }
         String m = resumenZip(z) + saltadosTexto(z)
-                + (z.ignorados > 0 ? "\n\nOtros " + z.ignorados + " archivos no son programas y se ignoran." : "")
+                + (z.ignorados == 1 ? "\n\nOtro archivo no es un programa y se ignora." : "")
+                + (z.ignorados > 1 ? "\n\nOtros " + z.ignorados + " archivos no son programas y se ignoran." : "")
                 + "\n\nSi en una placa ya hay un programa con el mismo nombre, se reemplaza."
                 + (z.cuantos(PLACA_E32) > 0 ? " Los de la ESP32-32E se mandan a la memoria del maestro al enlazarlo." : "");
         dialog().setTitle(nombre + " · " + z.progs.size() + (z.progs.size() == 1 ? " programa" : " programas"))
