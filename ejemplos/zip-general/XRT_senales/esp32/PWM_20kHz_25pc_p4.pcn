@@ -1,0 +1,14 @@
+// Placa: ESP32 · Pin 4 · PWM · 20 kHz al 25 %
+const int PIN = 4;
+const int BITS = 10;   // ciclo de trabajo de 0 a 1023
+
+void setup() {
+  Serial.begin(115200);
+  ledcAttach(PIN, 20000, BITS);   // pin, Hz, resolucion (bits)
+  ledcWrite(PIN, 256);            // 256 de 1024 = 25 %
+  Serial.printf("PWM de 20 kHz al 25 %% en el pin %d\n", PIN);
+}
+
+void loop() {
+  delay(1000);
+}

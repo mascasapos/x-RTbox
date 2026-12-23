@@ -76,7 +76,11 @@ public class MainActivity extends Activity implements EspLink.Listener {
 
     // las placas que se eligen con botones (en ENLAZAR y en ALMACEN)
     private static final int PLACA_WROOM = 0, PLACA_OTRA = 1, PLACA_C6 = 2, PLACA_E32 = 3;
-    private static final String[] PLACA_CORTO = {"ESP32 WROOM", "ESP32 SIN PANTALLA", "ESP32-C6", "ESP32-32E"};
+    private static final String[] PLACA_CORTO = {"ESP32 WROOM", "ESP32", "ESP32-C6", "ESP32-32E"};
+    private static final String[] PLACA_CARPETA = {"wroom", "esp32", "c6", "e32"};   // almacen de cada placa
+    private static final int REQ_ZIP_GENERAL = 16;
+    private static final String PREF_COMO = "enlazada_como";
+    private static final String PREF_E32_PEND = "e32_pendientes";   // programas .pce aun sin mandar al maestro
     private static final String PREF_PLACA = "placa_elegida";
     private static final int REQ_ZIP = 15;
 
@@ -113,7 +117,10 @@ public class MainActivity extends Activity implements EspLink.Listener {
             "}\n";
 
     private EspLink ble;
-    private ProgramStore store;
+    private ProgramStore store;              // el que se usa ahora (general o el de la placa)
+    private ProgramStore general;            // CREAR PROGRAMA y los .cpp de un ZIP: de todas las placas
+    private final ProgramStore[] tiendas = new ProgramStore[4];   // el de cada placa (la 32E: lo que va al maestro)
+    private int enlazadaComo = -1;           // como que placa se enlazo (la WROOM y la ESP32 son el mismo chip)
     private int screen = -1;
 
     // cabecera
@@ -221,7 +228,10 @@ public class MainActivity extends Activity implements EspLink.Listener {
         });
         btnScopeLcd.setVisibility(View.GONE);
         ble = EspLink.get(this);
-        store = new ProgramStore(this);
+        general = new ProgramStore(this);
+        for (int k = 0; k < 4; k++) tiendas[k] = new ProgramStore(this, PLACA_CARPETA[k], k != PLACA_E32);
+        store = general;
+        enlazadaComo = getPreferences(MODE_PRIVATE).getInt(PREF_COMO, -1);
         ble.addListener(this);
         placa = getPreferences(MODE_PRIVATE).getInt(PREF_PLACA, PLACA_WROOM);
         showScreen(SCREEN_HOME);
@@ -241,6 +251,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
         switch (q) {
             case "almacen": showScreen(SCREEN_STORE_PICK); break;
             case "almacen:wroom": eligePlaca(PLACA_WROOM); break;
+            case "almacen:esp32": eligePlaca(PLACA_OTRA); break;
             case "almacen:c6": eligePlaca(PLACA_C6); break;
             case "almacen:32e": eligePlaca(PLACA_E32); break;
             case "terminal:c6":
@@ -253,6 +264,28 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 askScopeWhere();
                 break;
             case "enlazar": linkPlaca = -1; showScreen(SCREEN_LINK); break;
+            case "zipgeneral":           // el ZIP de prueba que la compilacion deja en los archivos de la app
+            case "zipgeneral:guardar": {
+                showScreen(SCREEN_STORE_PICK);
+                autoGuardar = q.endsWith(":guardar");
+                final java.io.File f = new java.io.File(getExternalFilesDir(null), "prueba.zip");
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try (InputStream in = new java.io.FileInputStream(f)) {
+                            abreZipGeneral(f.getName(), leeTodo(in, ZipGeneral.MAX_ZIP));
+                        } catch (final IOException e) {
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    toast("Sin ZIP de prueba: " + e.getMessage());
+                                }
+                            });
+                        }
+                    }
+                }).start();
+                break;
+            }
             case "enlazar:c6":     // la pantalla de la placa, sin buscar (en el emulador no hay Bluetooth)
                 placa = PLACA_C6;
                 linkPlaca = PLACA_C6;
@@ -417,6 +450,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
         content.findViewById(R.id.btnCreate).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                store = general;           // lo nuevo de CREAR PROGRAMA vale para todas las placas
                 openEditor(null, null, 0);
             }
         });
@@ -599,6 +633,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
 
     // ---------------- almacen ----------------
     private void setupStore() {
+        store = tiendas[placa == PLACA_E32 ? PLACA_WROOM : placa];
         programList = content.findViewById(R.id.programList);
         emptyView = content.findViewById(R.id.emptyView);
         consoleText = content.findViewById(R.id.consoleText);
@@ -960,9 +995,23 @@ public class MainActivity extends Activity implements EspLink.Listener {
         return "";
     }
 
-    /** La placa enlazada ahora (-1 si ninguna o no se sabe). */
+    /** La WROOM y la ESP32 llevan el mismo chip: el firmware no las distingue. */
+    private static boolean compatibles(int a, int b) {
+        if (a == b) return true;
+        return (a == PLACA_WROOM || a == PLACA_OTRA) && (b == PLACA_WROOM || b == PLACA_OTRA);
+    }
+
+    private void ponComo(int p) {
+        enlazadaComo = p;
+        getPreferences(MODE_PRIVATE).edit().putInt(PREF_COMO, p).apply();
+    }
+
+    /** La placa enlazada ahora (-1 si ninguna o no se sabe); la WROOM y la ESP32, como se enlazo. */
     private int placaEnlazada() {
-        return ble.isReady() ? placaDe(ble.getRemoteBoard()) : -1;
+        if (!ble.isReady()) return -1;
+        int k = placaDe(ble.getRemoteBoard());
+        if (k >= 0 && enlazadaComo >= 0 && compatibles(k, enlazadaComo)) return enlazadaComo;
+        return k;
     }
 
     private void setupLink() {
@@ -1028,8 +1077,11 @@ public class MainActivity extends Activity implements EspLink.Listener {
         placa = p;
         getPreferences(MODE_PRIVATE).edit().putInt(PREF_PLACA, p).apply();
         linkPlaca = p;
+        int k = ble.isReady() ? placaDe(ble.getRemoteBoard()) : -1;
+        boolean yaEsta = k >= 0 && compatibles(k, p);
+        if (yaEsta || !ble.isFlashing()) ponComo(p);
         showScreen(SCREEN_LINK);
-        if (placaEnlazada() == p || ble.isFlashing()) {     // ya lo esta
+        if (yaEsta || ble.isFlashing()) {     // ya lo esta
             refreshLink();
             return;
         }
@@ -1070,7 +1122,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
         List<EspLink.Found> out = new ArrayList<>();
         for (EspLink.Found f : new ArrayList<>(ble.getFound())) {
             int k = placaDe(ble.knownBoard(f.device.getAddress()));
-            if (k < 0 || k == linkPlaca) out.add(f);
+            if (k < 0 || compatibles(k, linkPlaca)) out.add(f);
         }
         return out;
     }
@@ -1091,7 +1143,8 @@ public class MainActivity extends Activity implements EspLink.Listener {
     private void autoPickFound() {
         if (!autoPick || screen != SCREEN_LINK || linkPlaca < 0 || ble.getLinkState() != EspLink.LINK_IDLE) return;
         for (EspLink.Found f : new ArrayList<>(ble.getFound())) {
-            if (placaDe(ble.knownBoard(f.device.getAddress())) == linkPlaca) {
+            int k = placaDe(ble.knownBoard(f.device.getAddress()));
+            if (k >= 0 && compatibles(k, linkPlaca)) {
                 conecta(f);
                 return;
             }
@@ -1138,7 +1191,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
             String board = EspLink.boardName(ble.getRemoteBoard());
             String d = (board.isEmpty() ? "" : "Placa: " + board + "\n") + remoteSummary()
                     + (ble.getRemoteHeap() > 0 ? "  ·  " + (ble.getRemoteHeap() / 1024) + " KB libres" : "");
-            if (linkPlaca >= 0 && enl >= 0 && enl != linkPlaca)
+            if (linkPlaca >= 0 && enl >= 0 && !compatibles(enl, linkPlaca))
                 d += "\n⚠ Esta placa es una " + PLACA_CORTO[enl] + ", no una " + PLACA_CORTO[linkPlaca] + ".";
             if (ble.isScreenOnlyLink()) d += "\nDesde aquí se le mandan imágenes (ALMACÉN → ESP32-32E).";
             linkDetail.setText(d + fwLine);
@@ -1166,7 +1219,8 @@ public class MainActivity extends Activity implements EspLink.Listener {
             int k = placaDe(ble.knownBoard(f.device.getAddress()));
             Button b = new Button(this, null, 0, R.style.SmallButton);
             b.setAllCaps(false);
-            b.setText(f.name + (k >= 0 ? "  ·  " + PLACA_CORTO[k] + (k == linkPlaca ? " ✓" : " (otra placa)") : "") + "   " + f.rssi + " dBm");
+            boolean buena = k >= 0 && compatibles(k, linkPlaca);
+            b.setText(f.name + (k >= 0 ? "  ·  " + (buena ? PLACA_CORTO[linkPlaca] + " ✓" : PLACA_CORTO[k] + " (otra placa)") : "") + "   " + f.rssi + " dBm");
             b.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -1687,9 +1741,10 @@ public class MainActivity extends Activity implements EspLink.Listener {
         applyPendingSlave();
         refreshBoard();
         refreshStorePick();
+        mandaPendientesMaestro();
         if (screen == SCREEN_LINK && volverA >= 0 && ble.isReady() && ble.knowsRemote()) {
             int k = placaEnlazada();
-            if (k < 0 || k == linkPlaca) {
+            if (k < 0 || compatibles(k, linkPlaca)) {
                 final int v = volverA;
                 volverA = -1;
                 content.postDelayed(new Runnable() {
@@ -1714,6 +1769,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
 
     @Override
     public void onBusyChanged() {
+        mandaPendientesMaestro();
         String b = ble.getBusyText();
         logo.setBusy(b != null);
         busyLabel.setText(b == null ? "" : b + "...");
@@ -2082,6 +2138,8 @@ public class MainActivity extends Activity implements EspLink.Listener {
             handleImport(data.getData());
         } else if (requestCode == REQ_ZIP && resultCode == RESULT_OK && data != null && data.getData() != null) {
             leeZip(data.getData());
+        } else if (requestCode == REQ_ZIP_GENERAL && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            leeZipGeneral(data.getData());
         } else if (requestCode == REQ_IMAGE && resultCode == RESULT_OK && data != null && data.getData() != null) {
             loadPickedImage(data.getData());
         } else if (requestCode == REQ_VIDEO && resultCode == RESULT_OK && data != null && data.getData() != null) {
@@ -3032,6 +3090,12 @@ public class MainActivity extends Activity implements EspLink.Listener {
 
     // ---------------- ALMACÉN: qué placa ----------------
     private void setupStorePick() {
+        content.findViewById(R.id.btnStoreZip).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                eligeZipGeneral();
+            }
+        });
         for (int k = 0; k < 4; k++) {
             final int pk = k;
             content.findViewById(BTN_STORE[k]).setOnClickListener(new View.OnClickListener() {
@@ -3137,6 +3201,9 @@ public class MainActivity extends Activity implements EspLink.Listener {
             st.setText("○ Sin enlazar");
             det.setText("La imagen va por Bluetooth o cable (se enlaza al pulsar). Lo demás, con la placa conectada al USB-C del móvil.");
         }
+        int pend = placa == PLACA_E32 ? pendientesMaestro() : 0;
+        if (pend > 0) det.setText(det.getText() + (det.getText().length() > 0 ? "\n" : "") + "⏳ " + pend
+                + (pend == 1 ? " programa del ZIP general" : " programas del ZIP general") + " para su memoria: se mandan al enlazarla.");
         setUsable(content.findViewById(R.id.btnOpt1), !flashing);
         setUsable(content.findViewById(R.id.btnOpt2), !flashing);
         setUsable(content.findViewById(R.id.btnOpt3), !flashing);
@@ -3228,6 +3295,234 @@ public class MainActivity extends Activity implements EspLink.Listener {
                 })
                 .setNegativeButton("CANCELAR", null)
                 .show();
+    }
+
+    // ---------------- ZIP general: varios programas, cada uno a su placa por la extension ----------------
+    private void eligeZipGeneral() {
+        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed", "application/octet-stream"});
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        try {
+            startActivityForResult(Intent.createChooser(i, "Elige el ZIP general"), REQ_ZIP_GENERAL);
+        } catch (Exception e) {
+            toast("No hay ninguna app para elegir archivos");
+        }
+    }
+
+    private static byte[] leeTodo(InputStream in, long max) throws IOException {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        byte[] b = new byte[16384];
+        int n;
+        while ((n = in.read(b)) > 0) {
+            if (o.size() + n > max) throw new IOException("El ZIP es demasiado grande (más de " + (max >> 20) + " MB).");
+            o.write(b, 0, n);
+        }
+        return o.toByteArray();
+    }
+
+    private String nombreDe(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        } catch (Exception e) {
+            // sin nombre
+        }
+        return "ZIP";
+    }
+
+    private void leeZipGeneral(final Uri uri) {
+        final String nombre = nombreDe(uri);
+        toast("Leyendo " + nombre + "...");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                byte[] bytes = null;
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new IOException("no se pudo abrir el archivo");
+                    bytes = leeTodo(in, ZipGeneral.MAX_ZIP);
+                } catch (Exception e) {
+                    final String er = e.getMessage() == null ? e.toString() : e.getMessage();
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!isFinishing()) dialog().setTitle("No se pudo leer").setMessage(er).setPositiveButton("OK", null).show();
+                        }
+                    });
+                    return;
+                }
+                abreZipGeneral(nombre, bytes);
+            }
+        }).start();
+    }
+
+    /** (hilo de fondo) Lee el ZIP ya cargado y pregunta. */
+    private void abreZipGeneral(final String nombre, final byte[] bytes) {
+        ZipGeneral z = null;
+        ProgramaZip compilado = null;
+        String err = null;
+        try {
+            z = ZipGeneral.lee(bytes);
+            if (z.progs.isEmpty() && z.compilado) compilado = ProgramaZip.lee(new java.io.ByteArrayInputStream(bytes));
+        } catch (Exception e) {
+            err = e.getMessage() == null ? e.toString() : e.getMessage();
+        }
+        final ZipGeneral fz = z;
+        final ProgramaZip fc = compilado;
+        final String fe = err;
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing() || isDestroyed()) return;
+                if (fe != null) {
+                    dialog().setTitle("Ese ZIP no vale").setMessage(fe).setPositiveButton("OK", null).show();
+                } else if (fc != null) {
+                    dialog().setTitle("Es un programa compilado")
+                            .setMessage("«" + nombre + "» no es un ZIP general: es un programa compilado para grabar entero en la ESP32-32E "
+                                    + "(como ALMACÉN → ESP32-32E → CARGAR PROGRAMA).\n\n" + fc.resumen())
+                            .setPositiveButton("GRABARLO EN LA 32E", new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface d, int w) {
+                                    confirmaZip(fc);
+                                }
+                            })
+                            .setNegativeButton("CANCELAR", null).show();
+                } else if (fz.progs.isEmpty()) {
+                    dialog().setTitle("No hay programas")
+                            .setMessage("«" + nombre + "» no tiene ningún programa con extensión de placa:\n"
+                                    + ".pcp ESP32 WROOM · .pcn ESP32 · .pca ESP32-C6 · .pce ESP32-32E · .cpp todas."
+                                    + saltadosTexto(fz))
+                            .setPositiveButton("OK", null).show();
+                } else {
+                    confirmaZipGeneral(nombre, fz);
+                }
+            }
+        });
+    }
+
+    private static String saltadosTexto(ZipGeneral z) {
+        if (z.saltados.isEmpty()) return "";
+        StringBuilder b = new StringBuilder("\n\nSe saltan " + z.saltados.size() + ":");
+        for (int i = 0; i < z.saltados.size() && i < 8; i++) b.append("\n  ✗ ").append(z.saltados.get(i));
+        if (z.saltados.size() > 8) b.append("\n  … y ").append(z.saltados.size() - 8).append(" más");
+        return b.toString();
+    }
+
+    private static final String[] DESTINO = {"ESP32 WROOM (.pcp)", "ESP32 (.pcn)", "ESP32-C6 (.pca)", "ESP32-32E · maestro (.pce)", "Todas las placas (.cpp)"};
+
+    private String resumenZip(ZipGeneral z) {
+        StringBuilder b = new StringBuilder();
+        for (int k = 0; k <= ZipGeneral.TODAS; k++) {
+            int n = z.cuantos(k);
+            if (n == 0) continue;
+            if (b.length() > 0) b.append("\n\n");
+            b.append(DESTINO[k]).append(": ").append(n);
+            int shown = 0;
+            for (ZipGeneral.Prog p : z.progs) {
+                if (p.placa != k) continue;
+                if (shown++ == 6) {
+                    b.append("\n  … y ").append(n - 6).append(" más");
+                    break;
+                }
+                b.append("\n  · ").append(p.nombre);
+            }
+        }
+        return b.toString();
+    }
+
+    private boolean autoGuardar;     // prueba de la compilacion: guarda sin preguntar
+
+    private void confirmaZipGeneral(final String nombre, final ZipGeneral z) {
+        if (autoGuardar) {
+            autoGuardar = false;
+            guardaZipGeneral(z);
+            return;
+        }
+        String m = resumenZip(z) + saltadosTexto(z)
+                + (z.ignorados > 0 ? "\n\nOtros " + z.ignorados + " archivos no son programas y se ignoran." : "")
+                + "\n\nSi en una placa ya hay un programa con el mismo nombre, se reemplaza."
+                + (z.cuantos(PLACA_E32) > 0 ? " Los de la ESP32-32E se mandan a la memoria del maestro al enlazarlo." : "");
+        dialog().setTitle(nombre + " · " + z.progs.size() + (z.progs.size() == 1 ? " programa" : " programas"))
+                .setMessage(m)
+                .setPositiveButton("GUARDAR", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        guardaZipGeneral(z);
+                    }
+                })
+                .setNegativeButton("CANCELAR", null)
+                .show();
+    }
+
+    private void guardaZipGeneral(final ZipGeneral z) {
+        int ok = 0;
+        List<String> fallos = new ArrayList<>();
+        java.util.Set<String> pend = new java.util.HashSet<>(getPreferences(MODE_PRIVATE).getStringSet(PREF_E32_PEND, new java.util.HashSet<String>()));
+        for (ZipGeneral.Prog p : z.progs) {
+            ProgramStore t = p.placa == ZipGeneral.TODAS ? general : tiendas[p.placa];
+            try {
+                t.saveOwn(p.nombre, p.codigo);
+                ok++;
+                if (p.placa == PLACA_E32) pend.add(p.nombre);
+            } catch (IOException e) {
+                fallos.add(p.ruta + ": " + e.getMessage());
+            }
+        }
+        getPreferences(MODE_PRIVATE).edit().putStringSet(PREF_E32_PEND, pend).apply();
+        refreshPrograms();
+        refreshBoard();
+        StringBuilder b = new StringBuilder();
+        for (int k = 0; k <= ZipGeneral.TODAS; k++) {
+            int n = z.cuantos(k);
+            if (n > 0) b.append(DESTINO[k]).append(": ").append(n).append("\n");
+        }
+        for (String f : fallos) b.append("✗ ").append(f).append("\n");
+        int e32 = z.cuantos(PLACA_E32);
+        if (e32 > 0) {
+            b.append(ble.isMaster() ? "\nMandando los de la ESP32-32E a su memoria..."
+                    : "\nLos de la ESP32-32E se mandarán a su memoria en cuanto la enlaces.");
+        }
+        AlertDialog.Builder d = dialog().setTitle("Guardados " + ok + (ok == 1 ? " programa" : " programas"))
+                .setMessage(b.toString().trim())
+                .setPositiveButton("OK", null);
+        if (e32 > 0 && !ble.isMaster()) {
+            d.setNeutralButton("ENLAZAR LA 32E", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface di, int w) {
+                    enlazaYVuelve(PLACA_E32);
+                }
+            });
+        }
+        d.show();
+        mandaPendientesMaestro();
+    }
+
+    private int pendientesMaestro() {
+        return getPreferences(MODE_PRIVATE).getStringSet(PREF_E32_PEND, new java.util.HashSet<String>()).size();
+    }
+
+    /** Si la ESP32-32E esta enlazada y hay .pce sin mandar: a la memoria (SD o interna) del maestro. */
+    private void mandaPendientesMaestro() {
+        if (ble == null || !ble.isMaster() || !ble.knowsRemote() || ble.getBusyText() != null) return;
+        java.util.Set<String> pend = getPreferences(MODE_PRIVATE).getStringSet(PREF_E32_PEND, new java.util.HashSet<String>());
+        if (pend.isEmpty()) return;
+        List<String> names = new ArrayList<>(), codes = new ArrayList<>();
+        for (String n : pend) {
+            try {
+                String c = tiendas[PLACA_E32].read(n);
+                names.add(n);
+                codes.add(c);
+            } catch (IOException e) {
+                // ya no esta: se olvida
+            }
+        }
+        getPreferences(MODE_PRIVATE).edit().remove(PREF_E32_PEND).apply();
+        if (names.isEmpty()) return;
+        int n = ble.copyToMasterSd(names, codes);
+        if (n == 0) {     // ocupada: se queda pendiente
+            getPreferences(MODE_PRIVATE).edit().putStringSet(PREF_E32_PEND, new java.util.HashSet<>(pend)).apply();
+            return;
+        }
+        toast("Mandando " + n + (n == 1 ? " programa" : " programas") + " a la memoria de la ESP32-32E");
     }
 
     /** ESP32-C6: el osciloscopio ¿en su pantalla y en el móvil a la vez, o solo en el móvil? */
@@ -3370,7 +3665,8 @@ public class MainActivity extends Activity implements EspLink.Listener {
             View v = convertView != null ? convertView : getLayoutInflater().inflate(R.layout.item_program, parent, false);
             ProgramStore.Program p = programs.get(position);
             ((TextView) v.findViewById(R.id.itemName)).setText(p.name);
-            ((TextView) v.findViewById(R.id.itemInfo)).setText(formatSize(p.size) + "  ·  " + df.format(new Date(p.modified)));
+            ((TextView) v.findViewById(R.id.itemInfo)).setText(formatSize(p.size) + "  ·  " + df.format(new Date(p.modified))
+                    + (p.general ? "  ·  todas las placas" : ""));
             TextView badge = v.findViewById(R.id.itemBadge);
             String badgeText = null;
             if (ble.isReady() && EspLink.wireName(p.name).equals(ble.getRemoteProgram())) {

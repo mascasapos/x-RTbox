@@ -1,0 +1,13 @@
+// Placa: ESP32-C6 con pantalla · Pin 5 · Senoidal · 20 Hz, 1,5 V de pico sobre 1,65 V
+// La C6 no tiene DAC: sale por sigma-delta. Pon un filtro RC (1 kOhm en serie y 47 nF a GND).
+const int PIN = 5;
+
+void setup() {
+  Serial.begin(115200);
+  float f = signalSine(PIN, 20, 1.5, 1.65);   // pin, Hz, amplitud (V), nivel medio (V)
+  Serial.printf("Senoidal de %.1f Hz en el pin %d (con filtro RC)\n", f, PIN);
+}
+
+void loop() {
+  delay(1000);
+}

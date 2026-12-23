@@ -1,0 +1,13 @@
+// Placa: ESP32-32E (maestro) · Pin 22 (LED rojo) · Cuadrada · 2 Hz al 50 %
+// El LED RGB de la placa se enciende con nivel bajo: parpadea dos veces por segundo.
+const int PIN = 22;
+
+void setup() {
+  Serial.begin(115200);
+  float f = signalSquare(PIN, 2, 50);   // pin, Hz, ciclo de trabajo (%)
+  Serial.printf("LED rojo a %.1f Hz (pin %d)\n", f, PIN);
+}
+
+void loop() {
+  delay(1000);
+}

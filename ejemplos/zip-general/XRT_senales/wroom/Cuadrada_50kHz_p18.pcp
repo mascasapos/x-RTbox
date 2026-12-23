@@ -1,0 +1,13 @@
+// Placa: ESP32 WROOM · Pin 18 · Cuadrada · 50 kHz al 50 %
+// La genera el hardware (LEDC): estable aunque el programa haga otras cosas.
+const int PIN = 18;
+
+void setup() {
+  Serial.begin(115200);
+  float f = signalSquare(PIN, 50000, 50);   // pin, Hz, ciclo de trabajo (%)
+  Serial.printf("Cuadrada de %.1f Hz al 50 %% en el pin %d\n", f, PIN);
+}
+
+void loop() {
+  delay(1000);
+}

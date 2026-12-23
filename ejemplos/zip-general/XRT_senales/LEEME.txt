@@ -1,0 +1,24 @@
+XRT_senales.zip - ZIP general de ejemplo para X-RTbox
+=====================================================
+
+Se sube en la app: ALMACEN -> SUBIR ZIP GENERAL.
+Cada programa va al almacen de su placa segun la extension:
+
+  .pcp  ESP32 WROOM
+  .pcn  ESP32
+  .pca  ESP32-C6 con pantalla
+  .pce  ESP32-32E (maestro): se manda a su memoria al enlazarla
+  .cpp  todas (WROOM, ESP32 y ESP32-C6)
+
+Las carpetas solo ordenan; este archivo LEEME.txt se ignora.
+
+Programas
+---------
+wroom/Cuadrada_50kHz_p18.pcp       Cuadrada 50 kHz al 50 %, pin 18
+wroom/Seno_1kHz_DAC25.pcp          Senoidal 1 kHz por el DAC, pin 25
+esp32/PWM_20kHz_25pc_p4.pcn        PWM 20 kHz al 25 %, pin 4
+esp32/Triangular_500Hz_DAC26.pcn   Triangular 500 Hz por el DAC, pin 26
+c6/Seno_20Hz_p5.pca                Senoidal 20 Hz, pin 5 (filtro RC: 1 kOhm + 47 nF)
+c6/Cuadrada_1kHz_p4.pca            Cuadrada 1 kHz al 50 %, pin 4
+maestro/LED_rojo_2Hz.pce           LED rojo de la placa parpadeando a 2 Hz, pin 22
+comun/Cuadrada_1kHz_medida.cpp     Cuadrada 1 kHz en el 18 y su medida en el 4

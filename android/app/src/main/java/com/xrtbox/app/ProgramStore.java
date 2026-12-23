@@ -23,18 +23,33 @@ public class ProgramStore {
         public final String name;
         public final long size;
         public final long modified;
+        /** De todas las placas (esta en el almacen general, no en el de la placa). */
+        public final boolean general;
 
-        Program(String name, long size, long modified) {
+        Program(String name, long size, long modified, boolean general) {
             this.name = name;
             this.size = size;
             this.modified = modified;
+            this.general = general;
         }
     }
 
+    /**
+     * Almacen general (programas/) o el de una placa (programas/&lt;placa&gt;/). El de una placa tambien ve los
+     * generales, salvo que se pida lo contrario; los programas nuevos se guardan en el suyo.
+     */
+    private final File general;
     private final File dir;
+    private final boolean conGenerales;
 
     public ProgramStore(Context ctx) {
-        dir = new File(ctx.getFilesDir(), "programas");
+        this(ctx, null, false);
+    }
+
+    public ProgramStore(Context ctx, String placa, boolean conGenerales) {
+        general = new File(ctx.getFilesDir(), "programas");
+        dir = placa == null ? general : new File(general, placa);
+        this.conGenerales = conGenerales && placa != null;
         if (!dir.exists()) {
             //noinspection ResultOfMethodCallIgnored
             dir.mkdirs();
@@ -56,7 +71,10 @@ public class ProgramStore {
     }
 
     private File fileFor(String name) {
-        return new File(dir, name + ".cpp");
+        File f = new File(dir, name + ".cpp");
+        if (f.exists() || !conGenerales) return f;
+        File g = new File(general, name + ".cpp");
+        return g.exists() ? g : f;
     }
 
     public boolean exists(String name) {
@@ -65,12 +83,17 @@ public class ProgramStore {
 
     public List<Program> list() {
         List<Program> out = new ArrayList<>();
-        File[] files = dir.listFiles();
-        if (files != null) {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        File[][] dirs = conGenerales ? new File[][]{dir.listFiles(), general.listFiles()} : new File[][]{dir.listFiles()};
+        for (int d = 0; d < dirs.length; d++) {
+            File[] files = dirs[d];
+            if (files == null) continue;
             for (File f : files) {
                 String n = f.getName();
                 if (!f.isFile() || !n.endsWith(".cpp")) continue;
-                out.add(new Program(n.substring(0, n.length() - 4), f.length(), f.lastModified()));
+                String name = n.substring(0, n.length() - 4);
+                if (!seen.add(name)) continue;     // el de la placa tapa al general del mismo nombre
+                out.add(new Program(name, f.length(), f.lastModified(), d == 1));
             }
         }
         Collections.sort(out, new Comparator<Program>() {
@@ -83,12 +106,20 @@ public class ProgramStore {
     }
 
     public void save(String name, String code) throws IOException {
-        File tmp = new File(dir, name + ".tmp");
+        write(fileFor(name), code);
+    }
+
+    /** Guarda en el almacen de esta placa (aunque haya uno general con el mismo nombre). */
+    public void saveOwn(String name, String code) throws IOException {
+        write(new File(dir, name + ".cpp"), code);
+    }
+
+    private static void write(File dst, String code) throws IOException {
+        File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
         try (FileOutputStream fo = new FileOutputStream(tmp)) {
             fo.write(code.getBytes(StandardCharsets.UTF_8));
             fo.getFD().sync();
         }
-        File dst = fileFor(name);
         if (dst.exists() && !dst.delete()) throw new IOException("No se pudo reemplazar el archivo");
         if (!tmp.renameTo(dst)) throw new IOException("No se pudo guardar el archivo");
     }
@@ -104,9 +135,9 @@ public class ProgramStore {
     }
 
     public boolean rename(String from, String to) {
-        File dst = fileFor(to);
-        if (dst.exists()) return false;
-        return fileFor(from).renameTo(dst);
+        if (fileFor(to).exists()) return false;
+        File src = fileFor(from);
+        return src.renameTo(new File(src.getParentFile(), to + ".cpp"));
     }
 
     /** Devuelve un nombre libre: "nombre", "nombre (2)", ... */

@@ -1,0 +1,13 @@
+// Placa: ESP32-C6 con pantalla · Pin 4 · Cuadrada · 1 kHz al 50 %
+// Pines de la pantalla (no usar): 6, 7, 14, 15, 21 y 22. USB: 12 y 13.
+const int PIN = 4;
+
+void setup() {
+  Serial.begin(115200);
+  float f = signalSquare(PIN, 1000, 50);   // pin, Hz, ciclo de trabajo (%)
+  Serial.printf("Cuadrada de %.1f Hz en el pin %d\n", f, PIN);
+}
+
+void loop() {
+  delay(1000);
+}

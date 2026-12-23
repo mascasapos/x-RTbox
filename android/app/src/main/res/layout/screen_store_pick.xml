@@ -85,6 +85,21 @@
                 android:text="@string/placa_e32" />
 
             <TextView
+                style="@style/SectionLabel"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="24dp"
+                android:text="@string/store_zip_label" />
+
+            <Button
+                android:id="@+id/btnStoreZip"
+                style="@style/NeonButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="@string/store_zip" />
+
+            <TextView
                 android:id="@+id/pickHint"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

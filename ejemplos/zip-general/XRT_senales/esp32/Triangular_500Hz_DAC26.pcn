@@ -1,0 +1,12 @@
+// Placa: ESP32 (chip clasico) · Pin 26 (DAC) · Triangular · 500 Hz, 1,5 V de pico sobre 1,65 V
+const int PIN = 26;
+
+void setup() {
+  Serial.begin(115200);
+  float f = signalTriangle(PIN, 500, 1.5, 1.65);   // pin, Hz, amplitud (V), nivel medio (V)
+  Serial.printf("Triangular de %.1f Hz en el pin %d\n", f, PIN);
+}
+
+void loop() {
+  delay(1000);
+}

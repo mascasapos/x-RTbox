@@ -19,15 +19,24 @@ foto() {   # foto <nombre> <prueba> [-S]
   if ! A exec-out screencap -p > "$OUT/$1.png"; then echo "::warning::el emulador se ha caído en $2"; VIVO=0; return 0; fi
   echo "captura $1: $(stat -c %s "$OUT/$1.png") bytes"
 }
-foto 1-inicio inicio -S
-foto 2-almacen almacen
-foto 3-terminal-wroom almacen:wroom
-foto 4-menu-c6 almacen:c6
-foto 5-menu-32e almacen:32e
-foto 6-terminal-c6 terminal:c6
-foto 7-enlazar enlazar
-foto 8-enlazar-c6 enlazar:c6
-foto 9-osciloscopio-c6 osc:c6
+foto 01-inicio inicio -S
+# el ZIP general de ejemplo, donde la app lo lee en la prueba
+A shell mkdir -p /sdcard/Android/data/com.xrtbox.app/files
+A push ejemplos/zip-general/XRT_senales.zip /sdcard/Android/data/com.xrtbox.app/files/prueba.zip || echo "::warning::no se pudo dejar el ZIP de prueba"
+foto 02-almacen almacen
+foto 03-menu-c6 almacen:c6
+foto 04-menu-32e almacen:32e
+foto 05-enlazar enlazar
+foto 06-enlazar-c6 enlazar:c6
+foto 07-zip-general zipgeneral
+A shell input keyevent KEYCODE_BACK; sleep 1
+foto 08-zip-guardado zipgeneral:guardar
+A shell input keyevent KEYCODE_BACK; sleep 1
+foto 09-terminal-wroom almacen:wroom
+foto 10-terminal-esp32 almacen:esp32
+foto 11-terminal-c6 terminal:c6
+foto 12-menu-32e-pendiente almacen:32e
+foto 13-osciloscopio-c6 osc:c6
 [ "$VIVO" = 1 ] || exit 0
 A logcat -d > "$OUT/logcat.txt"
 if grep -q "FATAL EXCEPTION" "$OUT/logcat.txt"; then
