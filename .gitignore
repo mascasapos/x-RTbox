@@ -4,3 +4,6 @@ esp32/XRTboxESP32/xrtbox_version.h
 lana/android/app/src/main/jniLibs/
 lana/android/app/src/main/assets/voz-campplus.onnx
 lana/android/app/src/main/assets/voz-version.txt
+
+# Chivi: se compila en cada build (chivi/herramientas/compilar.sh)
+android/app/src/main/assets/chivi.zip

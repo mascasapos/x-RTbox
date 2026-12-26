@@ -94,6 +94,15 @@
                 android:layout_marginTop="14dp"
                 android:text="" />
 
+            <Button
+                android:id="@+id/btnOpt4"
+                style="@style/NeonButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text=""
+                android:visibility="gone" />
+
             <TextView
                 android:id="@+id/boardHint"
                 android:layout_width="match_parent"

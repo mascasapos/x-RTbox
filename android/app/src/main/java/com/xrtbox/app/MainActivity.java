@@ -197,6 +197,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
     private boolean autoPick;            // ENLAZAR: conectar sola con la placa buena en cuanto aparezca
     private boolean scopeMirror;         // osciloscopio en la pantalla de la ESP32-C6 y en el movil a la vez
     private boolean zipEnCurso;          // se esta grabando un programa .zip
+    private boolean chiviEnCurso;        // ... y es Chivi
     private int volverA = -1;            // al enlazar desde ALMACEN: pantalla a la que se vuelve sola al quedar enlazada
 
     // ------------------------------------------------------------------
@@ -254,6 +255,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
             case "almacen:esp32": eligePlaca(PLACA_OTRA); break;
             case "almacen:c6": eligePlaca(PLACA_C6); break;
             case "almacen:32e": eligePlaca(PLACA_E32); break;
+            case "chivi": eligePlaca(PLACA_E32); cargaChivi(); break;
             case "terminal:c6":
                 placa = PLACA_C6;
                 showScreen(SCREEN_STORE);
@@ -1974,10 +1976,14 @@ public class MainActivity extends Activity implements EspLink.Listener {
     public void onFlashFinished(boolean ok, String message) {
         if (isFinishing() || isDestroyed()) return;
         refreshBoard();
-        if (zipEnCurso) {      // CARGAR PROGRAMA (.zip) de la ESP32-32E
+        if (zipEnCurso) {      // CARGAR PROGRAMA (.zip) o CARGAR CHIVI de la ESP32-32E
+            boolean chivi = chiviEnCurso;
             zipEnCurso = false;
-            dialog().setTitle(ok ? "Programa grabado" : "No se pudo grabar")
-                    .setMessage(message + (ok ? "" : "\n\nSi no empieza: mantén pulsado BOOT, pulsa y suelta RST (o EN), suelta BOOT y vuelve a probar."))
+            chiviEnCurso = false;
+            dialog().setTitle(ok ? (chivi ? "🐱 Chivi está en la placa" : "Programa grabado") : "No se pudo grabar")
+                    .setMessage(message + (ok ? (chivi ? "\n\nEn la pantalla de la placa: pon la hora y toca ¡EMPEZAR!. "
+                            + "En unos minutos nace Chivi del huevo." : "")
+                            : "\n\nSi no empieza: mantén pulsado BOOT, pulsa y suelta RST (o EN), suelta BOOT y vuelve a probar."))
                     .setPositiveButton("OK", null).show();
             return;
         }
@@ -3125,6 +3131,8 @@ public class MainActivity extends Activity implements EspLink.Listener {
 
     private void setupBoard() {
         Button b1 = content.findViewById(R.id.btnOpt1), b2 = content.findViewById(R.id.btnOpt2), b3 = content.findViewById(R.id.btnOpt3);
+        Button b4 = content.findViewById(R.id.btnOpt4);
+        b4.setVisibility(placa == PLACA_E32 ? View.VISIBLE : View.GONE);
         TextView hint = content.findViewById(R.id.boardHint);
         ((TextView) content.findViewById(R.id.boardTitle)).setText(placa == PLACA_C6 ? "ESP32-C6 · PANTALLA" : "ESP32-32E · 2,8\"");
         if (placa == PLACA_C6) {
@@ -3156,9 +3164,17 @@ public class MainActivity extends Activity implements EspLink.Listener {
             b1.setText("▶  CARGAR PROGRAMA (.ZIP)");
             b2.setText("🖼  CARGAR IMAGEN");
             b3.setText("👑  CARGAR CONFIGURACIÓN MAESTRO");
+            b4.setText("🐱  CARGAR CHIVI");
             hint.setText("CARGAR PROGRAMA: eliges un .zip de programa (como LANA-programa.zip) y se graba en la placa por cable USB-C.\n"
                     + "CARGAR IMAGEN: una foto para su pantalla (por Bluetooth o cable).\n"
-                    + "CONFIGURACIÓN MAESTRO: le graba el firmware de MAESTRO (por cable USB-C).");
+                    + "CONFIGURACIÓN MAESTRO: le graba el firmware de MAESTRO (por cable USB-C).\n"
+                    + "CHIVI: tu mascota virtual, como los Tamagotchi de los 90 (por cable USB-C).");
+            b4.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    cargaChivi();
+                }
+            });
             b1.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -3207,6 +3223,7 @@ public class MainActivity extends Activity implements EspLink.Listener {
         setUsable(content.findViewById(R.id.btnOpt1), !flashing);
         setUsable(content.findViewById(R.id.btnOpt2), !flashing);
         setUsable(content.findViewById(R.id.btnOpt3), !flashing);
+        setUsable(content.findViewById(R.id.btnOpt4), !flashing);
     }
 
     /** PONER / CARGAR IMAGEN: enlaza la placa si hace falta y elige la foto directamente. */
@@ -3228,6 +3245,43 @@ public class MainActivity extends Activity implements EspLink.Listener {
         }
         if (!linkAllows(USE_MEDIA)) return;
         chooseMediaDest(false, pickImageRun);
+    }
+
+    /** ESP32-32E: CARGAR CHIVI (la mascota virtual va dentro de la app, en assets/chivi.zip). */
+    private void cargaChivi() {
+        final ProgramaZip prog;
+        try (InputStream in = getAssets().open("chivi.zip")) {
+            prog = ProgramaZip.lee(in);
+        } catch (Exception e) {
+            dialog().setTitle("Falta Chivi")
+                    .setMessage("Esta versión de la app no trae a Chivi dentro. Instala la APK que compila GitHub.")
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
+        dialog().setTitle("🐱 Cargar Chivi")
+                .setMessage("Chivi es una mascota virtual, como los Tamagotchi de los 90: nace de un huevo y crece si la cuidas. "
+                        + "Se le da de comer, se juega con ella, se limpian sus cacas, se le pone la medicina, se le apaga la luz para dormir "
+                        + "y se le riñe cuando se porta mal.\n\n"
+                        + "Conecta la ESP32-32E al USB-C del móvil. Chivi se graba en uno o dos minutos y sustituye al firmware X-RTbox; "
+                        + "para volver, usa CARGAR CONFIGURACIÓN MAESTRO.\n\n"
+                        + "La primera vez te pide la hora (y calibrar el táctil si nunca lo hiciste). Con la placa apagada, Chivi se queda en pausa.")
+                .setPositiveButton("CARGAR CHIVI", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int w) {
+                        withUsbDevice(new UsbAction() {
+                            @Override
+                            public void run(UsbDevice dev) {
+                                zipEnCurso = true;
+                                chiviEnCurso = true;
+                                pendingSlave = null;
+                                pendingMasterLink = false;
+                                ble.flashZip(dev, prog);
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("CANCELAR", null)
+                .show();
     }
 
     /** ESP32-32E: CARGAR PROGRAMA (.zip). */

@@ -26,6 +26,8 @@ A push ejemplos/zip-general/XRT_senales.zip /sdcard/Android/data/com.xrtbox.app/
 foto 02-almacen almacen
 foto 03-menu-c6 almacen:c6
 foto 04-menu-32e almacen:32e
+foto 04b-cargar-chivi chivi
+A shell input keyevent KEYCODE_BACK; sleep 1
 foto 05-enlazar enlazar
 foto 06-enlazar-c6 enlazar:c6
 foto 07-zip-general zipgeneral
