@@ -352,9 +352,9 @@ static void ponBrillo(uint8_t b) {
 }
 
 static void ponLed(uint32_t ahora) {
-  bool rojo = ui.atencion() && (ahora % 1500) < 180;
-  digitalWrite(LED_R, rojo ? LOW : HIGH);
-  digitalWrite(LED_G, HIGH);
+  bool verde = ui.atencion() && (ahora % 1500) < 180;   // llamada: el LED parpadea en verde
+  digitalWrite(LED_R, HIGH);
+  digitalWrite(LED_G, verde ? LOW : HIGH);
   digitalWrite(LED_B, HIGH);
 }
 

@@ -691,7 +691,7 @@ struct Interfaz {
       uint8_t cb = aviso ? C_AVISO : C_BORDE;
       uint8_t fb = aviso && (frame & 1) ? C_AVISO : (selB ? C_ICONO_ON : C_FONDO);
       p.marco(2 + 60 * k, Y_ABAJO, 56, 52, cb, fb, (int8_t)idB);
-      p.icono(*ABA[k], 6 + 60 * k, Y_ABAJO + 2, 3, aviso && (frame & 1) ? C_BLANCO : (aviso ? C_AVISO : C_ICONO), 255, -1);
+      p.icono(*ABA[k], 6 + 60 * k, Y_ABAJO + 2, 3, aviso && (frame & 1) ? C_FONDO : (aviso ? C_AVISO : C_ICONO), 255, -1);
     }
     // la pantallita
     p.rect(0, Y_LCD - 2, SW, 2, C_BORDE);
